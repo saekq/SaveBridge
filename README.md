@@ -88,16 +88,16 @@ Where each one lives, its exact on-disk layout and how sure each part is: [docs/
 
 ## 🖼️ How it looks
 
-![The SaveBridge Library: saves grouped by platform with Ready, Warning and Error labels; a Grand Theft Auto VI save from ScarlettPort is selected, showing its suggested destination, three passed checks and the saves inside it](docs/images/library.png)
+![The SaveBridge Library: saves grouped by platform with Ready and Error labels; the AnyPS5 copy of Driftwood Odyssey, a made-up game, is selected, showing its game art, ScarlettPort as the suggested destination, two passed checks and the saves inside it with one save's files listed](docs/images/library.png)
 <p align="center"><sub><b>The Library.</b> Saves found on their own, grouped by platform, and judged at a glance. Technical details stay folded away until you want them.</sub></p>
 
-![The conversion wizard on its Review stage: two saves will be written and none replaced, the names they will have at the destination, the findings to know about, and switches for backup, read-back check and dry run](docs/images/wizard.png)
+![The conversion wizard on its Review stage: two saves will be written and one existing save replaced, the names they will have at the destination, a switch to replace the save already there after backing it up, the findings to know about, and switches for backup and the read-back check](docs/images/wizard.png)
 <p align="center"><sub><b>Three named stages: Destination, Review, Convert.</b> Review shows exactly what will change before a single byte is written.</sub></p>
 
-![The Expert workspace: a file tree on the left, a hex view of a JSAV story save in the middle with its header fields highlighted, and an inspector on the right decoding the selected byte and the payload header](docs/images/expert.png)
+![The Expert workspace: a PS5 save folder's files on the left, a hex view of its param.sfo in the middle with the header fields highlighted, and an inspector on the right decoding the selected byte as the key table offset](docs/images/expert.png)
 <p align="center"><sub><b>The Expert workspace.</b> A resizable hex view with a byte inspector, known fields and payload headers.</sub></p>
 
-<sub>Screenshots use synthetic test saves; no real player data is shown.</sub>
+<sub>Screenshots use synthetic test saves for Driftwood Odyssey, a game made up for them; no real game or player data is shown.</sub>
 
 ---
 
