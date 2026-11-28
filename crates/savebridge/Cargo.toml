@@ -1,0 +1,27 @@
+[package]
+name = "savebridge"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "SaveBridge command line and desktop app (local UI)"
+default-run = "savebridge"
+
+[lib]
+name = "savebridge_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "savebridge"
+path = "src/main.rs"
+
+# The same app without a console window (Windows), for double-clicking.
+# (Not "SaveBridge": on Windows that would collide with savebridge.exe.)
+[[bin]]
+name = "savebridge-gui"
+path = "src/bin/gui.rs"
+
+[dependencies]
+savebridge-core = { path = "../savebridge-core" }

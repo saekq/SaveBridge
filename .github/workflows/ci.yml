@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Tests (unit, integration, hostile input)
+        run: cargo test --workspace --locked
+
+      - name: Release build
+        run: cargo build --release --locked
+
+      - name: Crypto self-test
+        run: cargo run --release --locked --quiet --bin savebridge -- selftest
+
+      - name: Every UI string in every language
+        shell: bash
+        run: cargo run --release --locked --quiet --bin savebridge -- errors --json | node tests/ui/check_strings.mjs
+
+      - name: Keep the Windows build
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: savebridge-windows-x64
+          path: |
+            target/release/savebridge.exe
+            target/release/savebridge-gui.exe
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t savebridge .
+
+      - name: Self-test inside the container
+        run: docker run --rm savebridge selftest

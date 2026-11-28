@@ -1,0 +1,12 @@
+/target/
+/.help/
+__pycache__/
+*.pyc
+
+# keys never belong in the repository
+keys.json
+*.keys.json
+keys.dpapi
+crypto_vault.bin
+*.crypto_vault.bin
+dec_pfsSK.Key

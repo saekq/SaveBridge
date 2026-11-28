@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/savebridge-core", "crates/savebridge"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+authors = ["SaveBridge contributors"]
+description = "Universal save-file translator for console-to-PC compatibility layers"
+license = "MIT"
+repository = "https://github.com/saekq/SaveBridge"
+
+# No external crates anywhere: `cargo build` works offline, and every byte of
+# crypto and parsing is in this repository where it can be read and tested.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = false
+strip = true
+panic = "unwind"
+
+[profile.test]
+opt-level = 1

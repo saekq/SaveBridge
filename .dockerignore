@@ -1,0 +1,11 @@
+target/
+.git/
+.github/
+.help/
+docs/images/
+**/__pycache__/
+keys.json
+*.keys.json
+keys.dpapi
+crypto_vault.bin
+*.crypto_vault.bin

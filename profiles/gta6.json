@@ -1,0 +1,28 @@
+{
+  "id": "gta6",
+  "name": "Grand Theft Auto VI",
+  "xbox": {
+    "title_id": "7952987A",
+    "package": null,
+    "scid": null
+  },
+  "ps": {
+    "title_ids": []
+  },
+  "payloads": "rage",
+  "targets": ["scarlett", "xcl", "leonida-d3d12", "gta6rt", "anyps5", "ps5-folder"],
+  "mapping": {
+    "status": "unverified",
+    "container_from": "payload_slot_name",
+    "note": "Leonida's docs/saves.md: the title's real container and blob names are not confirmed yet. The default is container = slot name from the ASAV header (else the save's folder), blob = payload file name; override it in the wizard."
+  },
+  "cross_platform": {
+    "status": "unverified",
+    "note": "The JSAV/ASAV/SLAYER1 payloads were measured on one platform's files. Nobody has checked that the other platform's build accepts them; keep the backup SaveBridge makes and test in game."
+  },
+  "sources": [
+    "Leonida Continued docs/saves.md (JSAV v3, ASAV v1, SLAYER1; confirmed / likely / hypothesis per field)",
+    "Leonida tools/saves.py import (container/blob defaults, LEONIDA_SAVE_DIR layout)",
+    "Leonida tools/leonida_saves.py (D3D12 runtime layout under data\\7952987A\\saves)"
+  ]
+}
