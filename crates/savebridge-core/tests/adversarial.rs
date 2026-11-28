@@ -981,9 +981,16 @@ fn target_lock_holds_off_a_second_writer() {
     std::fs::write(&file, format!("{} 0123456789abcdef 1\nsomewhere\n", std::process::id())).unwrap();
     let l = formats::TargetLock::take(&root).expect("a lock from an earlier SaveBridge with this process id is taken over");
     drop(l);
-    // One that was created a moment ago and has no text yet is someone's.
+    // A lock file made a moment ago, with no text yet, belongs to a
+    // conversion that is starting. Windows tells from the open handle
+    // instead, and this file has none.
     std::fs::write(&file, "").unwrap();
-    assert_eq!(formats::TargetLock::take(&root).err().map(|e| e.code), Some(savebridge_core::Code::TARGET_BUSY), "a lock being written right now");
+    let r = formats::TargetLock::take(&root).err().map(|e| e.code);
+    if cfg!(windows) {
+        assert_eq!(r, None, "nobody has this lock file open");
+    } else {
+        assert_eq!(r, Some(savebridge_core::Code::TARGET_BUSY), "a lock being written right now");
+    }
     let _ = std::fs::remove_file(&file);
 }
 

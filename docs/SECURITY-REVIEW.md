@@ -54,8 +54,11 @@ A test fails on any of these:
 6. **Two conversions into one folder destroyed the save** (reproduced). The window and the command line, or two windows, could write into the same target at the same moment. Each staged, swapped and pruned the other's files.
    - *Results:* a PS5 folder ended up empty even though both writes reported success. XCL, loose and Leonida targets held half of each save. A Game Pass store was emptied.
    - *Fix:* a writer takes a lock named after the target folder; a second writer gets `TARGET_BUSY`. The lock file lives in the system's temporary folder, so nothing extra lands in the save.
-   - A lock left by a SaveBridge that crashed is taken over at once: the lock records the process, and a process that has gone, or one that is no longer SaveBridge, does not hold it. Only where that cannot be checked does a lock count as left behind after 30 minutes.
-   - The first version of this lock had two faults of its own. A lock that had just been created could be judged stale before its text was written; the concurrency test caught this. A crash left the folder refused for 30 minutes; a review caught that. Both are covered by tests now.
+   - A lock left by a SaveBridge that crashed is taken over at once. On Windows the lock file stays open, exclusively, for as long as its conversion runs, and Windows closes it when the process ends, crash or not. On Linux the lock records its process, and a process that has gone, or is no longer SaveBridge, doesn't hold it. Only where neither can be checked (macOS) does a lock count as left behind after 30 minutes.
+   - The first versions of this lock had three faults of their own, all caught before release:
+     - A lock that had just been created could be judged stale before its text was written; the concurrency test caught this.
+     - A crash left the folder refused for 30 minutes; a review caught that.
+     - On Windows, asking `tasklist` whether the old process still ran didn't work on the CI machines, so Windows now relies on the open file instead; the Windows CI run caught that.
 7. **Two file names could be one file** (reproduced).
    - `a/b` and `a\b` in one save wrote the same file, on every system. The second file replaced the first, and the write reported success.
    - On Windows, `Save.dat` and `save.dat`, `a` and `a.`, and `dir/f` and `DIR/f` are also one file each.

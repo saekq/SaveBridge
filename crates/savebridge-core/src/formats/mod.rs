@@ -164,10 +164,15 @@ static REGISTRY: &[&dyn Format] = &[
 /// the target folder, so nothing extra lands in the save itself.
 pub struct TargetLock {
     path: std::path::PathBuf,
+    /// Held open for as long as the lock is. On Windows it is opened
+    /// exclusively: nobody else can open it while it is held, and Windows
+    /// closes it when SaveBridge exits, crash or not.
+    file: Option<std::fs::File>,
 }
 
 /// When it cannot be told whether the SaveBridge holding a lock still runs,
 /// a lock older than this counts as left behind.
+#[cfg(not(windows))]
 const LOCK_STALE_SECS: u64 = 30 * 60;
 
 /// Marks the locks this process takes: a lock with this process's id but
@@ -179,31 +184,62 @@ fn process_mark() -> &'static str {
 
 /// Whether process `pid` is a SaveBridge that is still running: `None`
 /// when this system cannot tell.
+#[cfg(not(windows))]
 fn savebridge_running(pid: u32) -> Option<bool> {
-    #[cfg(windows)]
-    {
-        // tasklist ships with Windows; its CSV rows name the program the
-        // same way in every system language.
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let out = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let rows = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-        let id = format!("\"{pid}\"");
-        return Some(rows.lines().any(|l| l.contains(&id) && l.contains("savebridge")));
-    }
     #[cfg(target_os = "linux")]
     {
         return Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.to_ascii_lowercase().contains("savebridge")).unwrap_or(false));
     }
     #[allow(unreachable_code)]
-    None
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Opens a new lock file, exclusively on Windows.
+fn create_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0);
+    }
+    o.open(path)
+}
+
+/// Whether the lock file at `path`, which exists, belongs to a conversion
+/// that is still running.
+fn lock_is_held(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        // Its holder has it open exclusively, so opening it fails while the
+        // holder runs. Once the holder exits, even by crashing, it opens.
+        use std::os::windows::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+            Ok(_) => false,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let mut words = text.split_whitespace();
+        let pid = words.next().and_then(|v| v.parse::<u32>().ok());
+        let mark = words.next().unwrap_or("");
+        let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs()).unwrap_or(0);
+        match pid {
+            // Its text is not written yet (it was made a moment ago), or it is
+            // not a lock SaveBridge wrote.
+            None => age <= 10,
+            Some(p) if p == std::process::id() => mark == process_mark(),
+            Some(p) => match savebridge_running(p) {
+                Some(running) => running,
+                None => age <= LOCK_STALE_SECS,
+            },
+        }
+    }
 }
 
 impl TargetLock {
@@ -235,33 +271,21 @@ impl TargetLock {
         let stamp = format!("{} {} {}\n{}\n", std::process::id(), process_mark(), crate::util::now_unix(), root.display());
         let busy = || sb(Code::TARGET_BUSY, format!("another conversion is writing to {} right now", root.display()));
         for _ in 0..2 {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            match create_lock_file(&path) {
                 Ok(mut f) => {
                     use std::io::Write;
                     let _ = f.write_all(stamp.as_bytes());
-                    return Ok(TargetLock { path });
+                    let _ = f.flush();
+                    return Ok(TargetLock { path, file: Some(f) });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let text = std::fs::read_to_string(&path).unwrap_or_default();
-                    let mut words = text.split_whitespace();
-                    let pid = words.next().and_then(|v| v.parse::<u32>().ok());
-                    let mark = words.next().unwrap_or("");
-                    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs()).unwrap_or(0);
-                    let left_behind = match pid {
-                        // Its text is not written yet (it was made a moment
-                        // ago), or it is not a lock SaveBridge wrote.
-                        None => age > 10,
-                        Some(p) if p == std::process::id() => mark != process_mark(),
-                        Some(p) => match savebridge_running(p) {
-                            Some(running) => !running,
-                            None => age > LOCK_STALE_SECS,
-                        },
-                    };
-                    if !left_behind {
+                    if lock_is_held(&path) {
                         return Err(busy());
                     }
                     let _ = std::fs::remove_file(&path);
                 }
+                // On Windows, a lock file that its holder is deleting right now.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(busy()),
                 Err(e) => return Err(crate::SbError::io(e, &path)),
             }
         }
@@ -271,6 +295,8 @@ impl TargetLock {
 
 impl Drop for TargetLock {
     fn drop(&mut self) {
+        // Close first: Windows won't delete a file that is still open.
+        drop(self.file.take());
         let _ = std::fs::remove_file(&self.path);
     }
 }
