@@ -118,7 +118,7 @@ jobs:
         run: |
           v="${TAG#v}"
           awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
-          printf '\n---\n\nVerify a download: `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash` on Windows), and `gh attestation verify <file> --repo %s`.\n' "$GITHUB_REPOSITORY" >> notes.md
+          printf '\n---\n\nVerify a download against `SHA256SUMS.txt`: `sha256sum -c --ignore-missing SHA256SUMS.txt` on Linux and the Steam Deck, `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` on macOS, or `Get-FileHash <file>` on Windows. `gh attestation verify <file> --repo %s` shows which workflow built it, from which commit.\n' "$GITHUB_REPOSITORY" >> notes.md
           cat notes.md
 
       - name: Publish
