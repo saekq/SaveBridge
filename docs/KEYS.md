@@ -85,7 +85,9 @@ A key that doesn't fit gives `PFS_DECRYPT_FAILED`; no key gives
   fingerprints are.
 - **Remember on this PC** (Windows only, opt-in) stores the loaded keys
   encrypted with Windows DPAPI for your user account
-  (`%LOCALAPPDATA%\SaveBridge\keys.dpapi`); another Windows account can't
+  (`%LOCALAPPDATA%\SaveBridge\keys.dpapi`; since 0.2.0 SaveBridge calls
+  DPAPI directly instead of through PowerShell, and files from 0.1.0 still
+  open); another Windows account can't
   decrypt it. **Forget** deletes the file.
 - SaveBridge never writes keys in plain text anywhere. The keys.json you
   keep is your own file.

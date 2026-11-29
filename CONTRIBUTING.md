@@ -46,6 +46,7 @@ macOS.
 | Every UI string in every language | `cargo run --bin savebridge -- errors --json \| node tests/ui/check_strings.mjs` | UI or error-code changes |
 | Long fuzz | set `SB_FUZZ_ITERS=2500`, then `cargo test -p savebridge-core --test adversarial` | Parser or writer changes |
 | Window smoke test | `tests/ui/smoke.py` (Playwright and Chrome) | UI changes |
+| Accessibility | `tests/ui/a11y.py` (names, keyboard reach, 4.5:1 contrast, both themes) | UI changes |
 | Attacks on the window's server | `tests/attack/http_attacks.py` | Server changes |
 | Cross-check with Leonida's tools | `tests/reference/xcheck.py` | Naming changes |
 
@@ -53,8 +54,11 @@ macOS.
 
 ## Good first contributions
 
-- **A game profile.** Profiles are data: copy `profiles/gta6.json`, describe
-  the game's title IDs, packages and files, and say how each fact is known.
+- **A game profile.** Profiles are data ([docs/PROFILES.md](docs/PROFILES.md)):
+  the game's title IDs and packages, field maps of its save files, and, once
+  you have loaded a converted save in the other platform's build, a
+  `"confirmed"` cross-platform note saying how you checked it. Check it with
+  `savebridge profiles check <file>`.
 - **A translation.** In `ui/i18n.js`, copy the `en` table and translate it,
   add the `formats`, `errors` and `checks` entries, then add the language to
   `tables` and `LANGS`, to the language filter in

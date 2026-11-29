@@ -8,9 +8,9 @@
 
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f?style=for-the-badge"></a>
-  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-7c3aed?style=for-the-badge">
+  <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-7c3aed?style=for-the-badge">
   <a href="https://github.com/saekq/SaveBridge/actions/workflows/ci.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/saekq/SaveBridge/ci.yml?branch=main&style=for-the-badge&label=build"></a>
-  <img alt="Platform: Windows 10 and 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white">
+  <img alt="Platforms: Windows, Linux, Steam Deck, macOS" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20macOS-0078D4?style=for-the-badge">
   <img alt="Rust standard library only" src="https://img.shields.io/badge/rust-std%20only-B7410E?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Telemetry: none" src="https://img.shields.io/badge/telemetry-none-111111?style=for-the-badge">
 </p>
@@ -52,8 +52,13 @@ No telemetry and no internet use at all. It ships no console keys; the keys you 
 
 > [!IMPORTANT]
 > SaveBridge moves your files exactly and proves it by reading them back. Whether a game accepts a save made by its version on another platform is up to the game. SaveBridge says so when it applies, always keeps a backup of what it replaces, and you should test a converted save before you rely on it.
+>
+> **Before you move a save:** online games can treat a moved save as tampering and ban the account, so move story and offline saves. Trophies, achievements and cloud history stay where they were earned; only the save files move. And some games check ownership or version inside their own data, which no file tool can change.
 
 ---
+
+> [!TIP]
+> **New in 0.2.0:** Linux, Steam Deck and macOS downloads; saves found inside Proton, Wine and CrossOver; name any game and link its PlayStation and Xbox copies; no PowerShell; a progress bar that counts bytes; and writes that survive a full drive. See the [changelog](CHANGELOG.md).
 
 ## ✨ What it can do
 
@@ -61,10 +66,12 @@ No telemetry and no internet use at all. It ships no console keys; the keys you 
 - 🔐 **Secure by construction.** The window talks to the engine through a server bound to `127.0.0.1` that answers only requests carrying a per-session key. Foreign `Host` and `Origin` headers are refused, and a strict content policy runs only the app's own scripts. Every parser has been attacked with tens of thousands of corrupted saves ([security review](docs/SECURITY-REVIEW.md)).
 - 🔁 **Ten layouts, any direction.** PS5 save folders, AnyPS5, the Xbox Game Pass store, ScarlettPort, Leonida D3D12, XCL, the Leonida runtime, loose files and SBIF, plus read-only encrypted PS5 images.
 - 📦 **One-file sharing with SBIF.** Pack every save, file and platform file into a single `.sbif` with a readable JSON manifest. Archive it, send it, or convert from it later, and it is checked on the way out.
-- 🛟 **Hard to lose a save.** Anything a conversion would replace is backed up first. What was written is read back and compared, and **Backups** puts the previous state back in one click. Two conversions can't write into the same folder at once.
+- 🐧 **Windows, Linux, Steam Deck and macOS.** On Linux, the Deck and macOS it looks inside every Proton (Steam), Wine, Lutris, Heroic, Bottles, CrossOver and Whisky prefix, where Windows compatibility layers keep their saves, and says which game or bottle each one came from.
+- 🏷️ **Any game, not one game.** Layouts don't care what game wrote a save. A game SaveBridge doesn't know shows its title ID until you name it; name its PlayStation and Xbox copies the same and they find each other. Game profiles are shareable JSON with title IDs, notes, confirmed cross-platform results and field maps for the hex view ([docs/PROFILES.md](docs/PROFILES.md)).
+- 🛟 **Hard to lose a save.** Anything a conversion would replace is backed up first. What was written is read back and compared, and **Backups** puts the previous state back in one click. A write cut off by a full drive or a pulled cable leaves the old save whole, two conversions can't write into the same folder at once, and on Windows SaveBridge won't replace a save the game still has open.
 - 🔬 **Expert workspace.** A resizable hex view with a byte inspector (u8, u16, u32, i32, u64 and f32, little-endian), known header fields, payload headers, command-line equivalents, every error code and a crypto self-test.
 - 🗝️ **Your keys, your rules.** The Key Manager loads keys from your own console, shows only their fingerprints, and forgets them when you close the app unless you choose otherwise.
-- 🌍 **Speaks your language.** English, Español and Magyar, light and dark themes, full keyboard control and a `Ctrl+K` command palette.
+- 🌍 **Speaks your language.** English, Español and Magyar, light and dark themes with WCAG AA contrast, full keyboard control and a `Ctrl+K` command palette.
 - 🪶 **Featherweight.** No installer, no runtime, no service. One executable for the window and one for the command line; the window borrows the Edge that Windows already has.
 
 ### 🗺️ Supported layouts
@@ -128,12 +135,12 @@ Every conversion runs the same seven-step pipeline, and the window shows each st
 3. **Map** names to what the destination allows (it never edits the game's own bytes).
 4. **Plan** every path it will touch, and stop early on collisions, reserved names or a busy folder.
 5. **Back up** whatever would be replaced.
-6. **Write** into a staging area first, then swap it into place.
+6. **Write** every file under a temporary name first, then swap them into place once all are on the drive.
 7. **Verify** by reading the result back and comparing it with the source.
 
 A few deliberate choices:
 
-- 🧱 **No database.** Saves stay files. SaveBridge's own state is a `settings.json`, a `backups` folder and an `imports` folder.
+- 🧱 **No database.** Saves stay files. SaveBridge's own state is a `settings.json` and the `backups`, `imports` and `profiles` folders.
 - 🔁 **No sockets kept open.** The window polls short JSON endpoints for job progress, so there is no long-lived connection to keep safe.
 - 🧮 **Crypto in plain sight.** SHA-256, HMAC, AES-128, XTS and CBC are implemented in this repository and checked by known-answer tests that you can run from the app.
 - 📴 **No dependencies.** Not a single third-party crate: `cargo build` works offline, and every line that parses your files is here to read.
@@ -143,20 +150,40 @@ crates/savebridge-core/   the engine: layouts, SBIF, crypto, checks, conversion
 crates/savebridge/        command line, local server, window launcher
 ui/                       the window (HTML, CSS, JS, fonts), embedded in the .exe
 profiles/                 game knowledge as data (profiles/gta6.json)
-docs/                     formats, keys, spec notes, testing, security review
-tests/                    UI smoke test, reference cross-check, attack scripts
+docs/                     formats, keys, game profiles, spec notes, testing, security review
+tests/                    UI smoke and accessibility tests, reference cross-check, attack scripts
 ```
 
 ---
 
 ## 🚀 Get started
 
-### 1️⃣ Download (Windows 10 and 11)
+### 1️⃣ Download
 
-Tagged versions are built by GitHub Actions and attached to **[Releases](https://github.com/saekq/SaveBridge/releases)** as `SaveBridge-<version>-windows-x64.zip`. Unzip it anywhere and run `savebridge-gui.exe`.
+Tagged versions are built by GitHub Actions and attached to **[Releases](https://github.com/saekq/SaveBridge/releases)**:
+
+| System | File | Then |
+| --- | --- | --- |
+| 🪟 Windows 10 and 11 | `SaveBridge-<version>-windows-x64.zip` | Unzip anywhere and run `savebridge-gui.exe`. |
+| 🐧 Linux, Steam Deck (desktop mode) | `SaveBridge-<version>-linux-x64.tar.gz` | A static build that runs on any x86-64 Linux: unpack and run `./savebridge`. The window opens in your browser. |
+| 🍎 macOS (Apple silicon and Intel) | `SaveBridge-<version>-macos-universal.tar.gz` | Unpack and run `./savebridge`; the window opens in your browser. |
+
+<details>
+<summary>🔏 <b>Check a download before you run it</b></summary>
+
+Every release has a `SHA256SUMS.txt` and a GitHub build attestation that records which workflow built each file, from which commit.
+
+```text
+sha256sum -c SHA256SUMS.txt --ignore-missing                   Linux, Steam Deck
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing               macOS
+Get-FileHash SaveBridge-*-windows-x64.zip                      Windows, compare with SHA256SUMS.txt
+gh attestation verify <file> --repo saekq/SaveBridge           any system with the GitHub CLI
+```
+
+</details>
 
 > [!NOTE]
-> Builds aren't code-signed yet, so Windows SmartScreen may warn on first run. Choose **More info → Run anyway**, or build it yourself below.
+> Builds aren't code-signed yet, so Windows SmartScreen may warn on first run (**More info → Run anyway**) and macOS may ask you to allow it under **Privacy & Security**. Check the download as above, or build it yourself below.
 
 ### 2️⃣ Docker: the command line in one line 🐳
 
@@ -212,7 +239,7 @@ Most people never need to: **Settings** in the window covers the language, the t
 
 | Variable | What it changes | Default |
 | --- | --- | --- |
-| `SAVEBRIDGE_HOME` | SaveBridge's own folder: settings, backups, imports | `%LOCALAPPDATA%\SaveBridge` |
+| `SAVEBRIDGE_HOME` | SaveBridge's own folder: settings, backups, imports, game profiles | `%LOCALAPPDATA%\SaveBridge` |
 | `SAVEBRIDGE_KEYS` | A `keys.json` the command line loads by itself | none |
 | `SAVEBRIDGE_URL_FILE` | A file to write the window's local address to, for scripts and tests | none |
 | `SAVEBRIDGE_QUIET` | Set to anything to silence the server's console log | unset |
@@ -239,6 +266,8 @@ savebridge convert --source <save> --target scarlett --out <folder>
 savebridge convert ... --dry-run                  the plan, nothing written
 savebridge export-sbif --source <save> --output save.sbif
 savebridge backups / restore <backup folder>
+savebridge profiles                               game profiles, and any that were skipped
+savebridge profiles check my-game.json            check a profile you wrote
 savebridge errors                                 every error code and what to do
 savebridge help
 ```
@@ -255,13 +284,14 @@ Add `--json` to any command for machine-readable output; errors come out as `{"e
 - 🔄 **Switching between the Xbox app and a compatibility layer**, in either direction, without starting over.
 - 🗄️ **Archiving a collection.** Every save in one verified `.sbif` per game, with a readable JSON manifest inside.
 - 🔬 **Save research and modding.** Inspect bytes, header fields and payload versions without reaching for a separate hex editor.
+- 🐧 **Steam Deck, Linux and Mac players** running Windows builds through Proton, Wine or CrossOver: their saves are found inside the prefixes.
 - 🛠️ **Repair shops, gaming cafés and LAN organisers** moving saves for other people, with a backup of everything replaced.
 - 🧪 **Compatibility-layer developers** checking their naming and container rules against an independent implementation.
 - 🔒 **Privacy-minded players** who would rather their saves never touch traditional cloud-based solutions.
 
 ### 🚫 What it deliberately doesn't do
 
-- It ships no keys and derives none; anything that needs a console vendor's keys uses keys you load yourself.
+- It ships no keys and derives none; anything that needs a console vendor's keys uses keys you load yourself. Laws on decrypting console data differ from country to country (anti-circumvention rules among them); check yours before you open an encrypted image, even with your own console's keys. This is not legal advice.
 - It writes no encrypted PS5 image and no Xbox package, because both are sealed by the console vendor. The PS5 route ends at a decrypted folder for a save manager; the Xbox route ends at the PC store and its cloud sync.
 - It doesn't decode, edit or "fix" a game's own data: names, descriptors and layouts change, the game's bytes don't.
 

@@ -269,7 +269,11 @@ pub fn map_for_target(src: &SaveSet, req: &Request, profile: Option<&Profile>) -
             "xbox" => "Xbox",
             _ => "other",
         };
-        notes.push(Note::new(Code::CROSS_PLATFORM_UNVERIFIED, format!("{} save → {} build: {note}", pretty(src_family), pretty(dst_family))));
+        let confirmed = profile.map(|p| p.cross_platform_status == "confirmed").unwrap_or(false);
+        let n = Note::new(Code::CROSS_PLATFORM_UNVERIFIED, format!("{} save → {} build: {note}", pretty(src_family), pretty(dst_family)));
+        // A profile can record that someone checked this game's saves on
+        // both platforms; the note then informs instead of warning.
+        notes.push(if confirmed { n.severity(Severity::Info).ctx("confirmed_by", profile.map(|p| p.name.clone()).unwrap_or_default()) } else { n });
     }
     // title ids for the target
     if let Some(p) = profile {
@@ -401,8 +405,43 @@ fn subset_hash(set: &SaveSet, names: &[String]) -> [u8; 32] {
     s.semantic_hash()
 }
 
+/// A note when some of the source's files are online-only cloud
+/// placeholders (reading them downloads them first).
+pub fn cloud_note(set: &SaveSet) -> Option<Note> {
+    let cloud = set
+        .slots
+        .iter()
+        .flat_map(|s| s.blobs.iter().chain(s.system.iter()))
+        .filter(|b| match &b.data {
+            crate::model::BlobData::File(p) => crate::util::cloud_only(p),
+            crate::model::BlobData::FileRange { path, .. } => crate::util::cloud_only(path),
+            crate::model::BlobData::Mem(_) => false,
+        })
+        .count();
+    (cloud > 0).then(|| Note::new(Code::CLOUD_PLACEHOLDER, format!("{cloud} file(s) of this save are online-only and download when they are read")))
+}
+
+/// Clears the per-thread conversion state (lock holder text, progress) when
+/// a conversion ends, however it ends.
+struct ConversionScope;
+
+impl ConversionScope {
+    fn enter(source: &Path) -> ConversionScope {
+        formats::set_lock_source(Some(source));
+        ConversionScope
+    }
+}
+
+impl Drop for ConversionScope {
+    fn drop(&mut self) {
+        formats::set_lock_source(None);
+        crate::progress::end();
+    }
+}
+
 /// Runs a conversion.
 pub fn convert(req: &Request, on_event: &mut dyn FnMut(Event)) -> Result<Report> {
+    let _scope = ConversionScope::enter(&req.source);
     let t0 = Instant::now();
     let mut report = Report { cli: req.cli(), dry_run: req.dry_run, target_format: req.target.format.clone(), target_path: req.target.path.clone(), ..Default::default() };
     on_event(Event::Stage { id: "detect", label: "Detecting the source layout".into() });
@@ -419,6 +458,10 @@ pub fn convert(req: &Request, on_event: &mut dyn FnMut(Event)) -> Result<Report>
         return Err(sb(Code::FORMAT_MISMATCH, "the source has fatal problems; see its report"));
     }
     report.notes.extend(src.notes.iter().cloned());
+    if let Some(n) = cloud_note(&src) {
+        on_event(Event::Note(n.clone()));
+        report.notes.push(n);
+    }
     on_event(Event::Detail(format!("{} slot(s), {} blob(s), {}", src.slots.len(), src.blob_count(), crate::util::human_bytes(src.total_size()))));
 
     let profile = profiles::match_set(&src);
@@ -446,6 +489,15 @@ pub fn convert(req: &Request, on_event: &mut dyn FnMut(Event)) -> Result<Report>
     if !req.overwrite && !plan.existing_slots.is_empty() && !req.dry_run {
         return Err(SbError::code(Code::TARGET_EXISTS).ctx("slots", plan.existing_slots.clone()).ctx("target", req.target.path.display().to_string()));
     }
+    if let Err(e) = formats::check_not_in_use(&plan.touches) {
+        if !req.dry_run {
+            return Err(e);
+        }
+        let mut n = Note::new(Code::TARGET_IN_USE, e.message.clone());
+        n.context = e.context.clone();
+        on_event(Event::Note(n.clone()));
+        report.notes.push(n);
+    }
     if req.dry_run {
         report.elapsed_ms = t0.elapsed().as_millis();
         return Ok(report);
@@ -458,7 +510,15 @@ pub fn convert(req: &Request, on_event: &mut dyn FnMut(Event)) -> Result<Report>
         }
     }
     on_event(Event::Stage { id: "write", label: format!("Writing {}", target.name()) });
+    crate::progress::begin(mapped.total_size());
     let wr = target.write(&mapped, &req.target, &WriteOptions { overwrite: req.overwrite, dry_run: false, keys: req.keys.clone() })?;
+    crate::progress::end();
+    for n in &wr.notes {
+        if n.code == Code::WRITE_RECOVERED {
+            on_event(Event::Note(n.clone()));
+            report.notes.push(n.clone());
+        }
+    }
     report.written = wr.written;
     if req.verify {
         on_event(Event::Stage { id: "verify", label: "Reading the result back".into() });
@@ -497,9 +557,17 @@ pub fn preview(req: &Request) -> Result<Value> {
         })
         .collect();
     let mut all_notes: Vec<Value> = notes.iter().map(Note::to_json).collect();
+    if let Some(n) = cloud_note(&src) {
+        all_notes.push(n.to_json());
+    }
     let plan_json = match plan {
         Ok(p) => {
             all_notes.extend(p.notes.iter().map(Note::to_json));
+            if let Err(e) = formats::check_not_in_use(&p.touches) {
+                let mut n = Note::new(Code::TARGET_IN_USE, e.message.clone());
+                n.context = e.context.clone();
+                all_notes.push(n.to_json());
+            }
             p.to_json()
         }
         Err(e) => Value::obj().with("error", e.to_json()),

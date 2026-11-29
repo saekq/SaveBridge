@@ -95,12 +95,19 @@ A test fails on any of these:
 - **JSON nesting is capped at 256.** 200,000 levels fail cleanly on a 1 MB stack.
 - **Directory walks do not follow links**, so link loops end.
 
+## 0.2.0: what changed after this review
+
+- **No PowerShell.** The folder dialog (`IFileOpenDialog`) and remembered keys (`CryptProtectData`, `CryptUnprotectData`) are called directly. That needs `unsafe` code, all of it in `crates/savebridge/src/win.rs`: documented signatures only, every pointer Windows returns is released before the function returns, and the decrypted copy is overwritten before its memory is freed. `savebridge selftest` and the Windows CI tests check the dialog's interface slots (without showing it) and a DPAPI round trip, and that keys remembered through PowerShell by 0.1.0 still open. SaveBridge now starts only Edge or Chrome (the window) and Explorer (Show in Explorer).
+- **A crashing request no longer costs a connection.** A panic in a request handler used to end its thread before the connection count was given back; 64 of them would have locked the window out of its own server. The handler now runs under `catch_unwind` and answers `INTERNAL`, and the count is returned by a guard whatever happens. SBIF exports got the same treatment.
+- **Writes cut off part-way.** A new test cuts every writer off at six points (as a full drive would) and checks that every save reads back whole: entirely the old version or entirely the new one. Plain files, XCL and gta6rt failed it (a save could end up half old, half new). They now write every file under a temporary name first and rename them into place only when all are on the drive. A power cut between the two renames of a PS5 or AnyPS5 slot swap is put right by the next write (`WRITE_RECOVERED`), and renames are synced to the drive on Linux and macOS.
+- **Open files.** On Windows, a file the game (or anything else) still has open stops the write with `TARGET_IN_USE` before anything is backed up or replaced; a CI test holds a file open and checks this.
+- **OneDrive placeholders** are flagged (`CLOUD_PLACEHOLDER`) from their attributes, without reading them.
+- **Busy folders** say who holds them (window or command line, process ID, start time, source). The lock file is readable, but not writable or deletable, by others while it is held.
+- **Game profiles** from the profiles folder are untrusted input: at most 500 files of 64 KB, every field checked (ids, title IDs, lengths, field-map offsets and sizes), and a bad file is skipped with its reason, never half-used.
+- **Prefix discovery** on Linux and macOS reads only folder names, Steam's `libraryfolders.vdf` and `appmanifest_*.acf` (at most 1 MB each) and Whisky's `Metadata.plist`, and visits at most 400 prefixes.
+
 ## Known limits
 
 - **Local programs can still slow the window.** A program on the same PC that keeps reopening idle connections can delay it, but no longer exhaust memory or threads. Programs running as the same user can read the same files as SaveBridge anyway.
-- **Windows-only behaviour is not covered.** These tests ran on Linux, and the Windows naming rules are checked against a model of them. Behaviour that needs a real Windows volume is untested:
-  - a game holding a save open while it is replaced;
-  - folders with per-directory case sensitivity;
-  - OneDrive placeholders;
-  - antivirus locks.
-- **The progress track in the wizard is paced** (150 ms a step). It shows the order of the work, not the share of bytes copied.
+- **Some Windows behaviour is still only tested in CI or by reading the code:** folders with per-directory case sensitivity (names that differ only by case are refused either way), antivirus locks (short ones are retried), and the folder dialog itself, which CI cannot click.
+- **Not code-signed.** Releases come with SHA-256 sums and GitHub build attestations instead.

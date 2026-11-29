@@ -31,6 +31,20 @@ fn err(e: &SbError) -> Response {
     Response::json(400, &e.to_json())
 }
 
+/// The answer to a request whose handler panicked.
+pub fn internal_error() -> Response {
+    Response::json(500, &SbError::code(Code::INTERNAL).to_json())
+}
+
+/// Profiles, the files that were skipped, and where yours live.
+fn profiles_json() -> Value {
+    let (all, problems) = profiles::load();
+    Value::obj()
+        .with("profiles", Value::Arr(all.iter().map(|p| p.to_json()).collect()))
+        .with("problems", Value::Arr(problems.iter().map(|p| p.to_json()).collect()))
+        .with("folder", profiles::user_dir().display().to_string())
+}
+
 fn body_json(req: &Request, body: &mut BufReader<TcpStream>) -> Result<Value> {
     let b = read_body(body, req.content_length, MAX_JSON).map_err(|e| sb(Code::INVALID_ARGUMENT, format!("request body: {e}")))?;
     if b.is_empty() {
@@ -107,6 +121,25 @@ pub fn dispatch(state: &Arc<State>, req: &Request, body: &mut BufReader<TcpStrea
                 ok(j.to_json(since))
             }
             ("GET", "/api/backups") => ok(Value::Arr(convert::list_backups())),
+            ("GET", "/api/profiles") => ok(profiles_json()),
+            ("POST", "/api/profiles/name") => {
+                let v = body_json(req, body)?;
+                let naming = profiles::Naming {
+                    name: s(&v, "name").unwrap_or("").to_string(),
+                    ps_title_id: s(&v, "ps_title_id").map(str::to_string),
+                    xbox_title_id: s(&v, "xbox_title_id").map(str::to_string),
+                    package: s(&v, "package").map(str::to_string),
+                };
+                let p = profiles::name_game(&naming)?;
+                lock(&state.cache).clear();
+                ok(Value::obj().with("profile", p.to_json()).with("all", profiles_json()))
+            }
+            ("POST", "/api/profiles/folder") => {
+                let dir = profiles::user_dir();
+                std::fs::create_dir_all(&dir).map_err(|e| SbError::io(e, &dir))?;
+                crate::launch::reveal(&dir);
+                ok(Value::obj().with("folder", dir.display().to_string()))
+            }
             ("POST", "/api/restore") => {
                 let p = need_path(&body_json(req, body)?, "path")?;
                 if !p.starts_with(savebridge_home().join("backups")) {
@@ -202,6 +235,8 @@ fn info(state: &State) -> Value {
         .with("gui_mode", state.gui_mode)
         .with("formats", formats::catalog())
         .with("profiles", Value::Arr(profiles::all().iter().map(|p| p.to_json()).collect()))
+        .with("profile_problems", Value::Arr(profiles::load().1.iter().map(|p| p.to_json()).collect()))
+        .with("profiles_folder", profiles::user_dir().display().to_string())
         .with("targets", locations::default_targets())
         .with("settings", lock(&state.settings).to_json())
         .with("keys", key_status(state))
@@ -452,7 +487,16 @@ fn hexdump(state: &State, v: &Value) -> Result<Value> {
         // paging through a 2 GB blob must not read 2 GB per page.
         let page = b.data.read_range(offset as u64, length)?;
         let head = b.data.read_range(0, 1 << 20)?;
-        let hl = if offset == 0 { highlights(&b.name, &head) } else { Vec::new() };
+        let mut hl = if offset == 0 { highlights(&b.name, &head) } else { Vec::new() };
+        if offset == 0 {
+            // The game's own fields, from its profile (yours or built-in).
+            if let Some(p) = profiles::match_set(&set) {
+                for f in p.fields.iter().filter(|f| f.applies_to(&b.name) && f.at < b.size) {
+                    let label = if f.note.is_empty() { format!("{} ({})", f.name, f.kind) } else { format!("{} ({}): {}", f.name, f.kind, f.note) };
+                    hl.push(Value::obj().with("offset", f.at).with("length", f.size.min(b.size - f.at)).with("label", label));
+                }
+            }
+        }
         let mut out = dump(&page, offset, b.size, hl);
         if let Some(p) = savebridge_core::rage::recognize(&head) {
             out.set("payload", p.to_json());

@@ -1,6 +1,5 @@
 //! Small shared helpers: hex, time, randomness, files.
 
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +34,48 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
         _ => None,
     };
     digits.chunks(2).map(|p| Some(val(p[0])? << 4 | val(p[1])?)).collect()
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 with padding (RFC 4648 section 4).
+pub fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Decodes standard base64; spaces and line breaks are ignored.
+pub fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits, mut pad) = (0u32, 0u32, 0usize);
+    for ch in s.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        if ch == b'=' {
+            pad += 1;
+            continue;
+        }
+        if pad > 0 {
+            return None;
+        }
+        let v = B64.iter().position(|&x| x == ch)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    (pad <= 2).then_some(out)
 }
 
 pub fn unhex_n<const N: usize>(s: &str) -> Option<[u8; N]> {
@@ -240,7 +281,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = parent.join(format!(".{name}.sbtmp-{}", hex(&random_bytes(4))));
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
+        crate::progress::write_all(&mut f, data)?;
         f.sync_all()?;
         drop(f);
         rename_replace(&tmp, path)
@@ -251,13 +292,45 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Writes a new file and flushes it to the drive before returning (for
+/// files inside a staging folder that is renamed into place as a whole).
+pub fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::File::create(path)?;
+    crate::progress::write_all(&mut f, data)?;
+    f.sync_all()
+}
+
+/// Flushes a folder's entries (new names, renames) to the drive, so a power
+/// cut right after a rename cannot bring back the old name. Windows does
+/// this as part of the rename; elsewhere the folder itself is synced.
+pub fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        if let Ok(f) = std::fs::File::open(dir) {
+            let _ = f.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
 /// `rename` that replaces an existing file, retrying briefly over the short
 /// holds a virus scanner or the indexer takes on Windows.
 pub fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut wait = 10u64;
     for attempt in 0.. {
         match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                if let Some(parent) = to.parent() {
+                    sync_dir(parent);
+                }
+                return Ok(());
+            }
             Err(e) if attempt < 10 && is_transient(&e) => {
                 std::thread::sleep(Duration::from_millis(wait));
                 wait = (wait * 2).min(250);
@@ -349,6 +422,31 @@ pub fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
 
 pub fn dir_size(dir: &Path) -> u64 {
     walk_files(dir).map(|v| v.iter().filter_map(|(_, p)| p.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+}
+
+/// Whether a file is a cloud placeholder (OneDrive "online-only" and the
+/// like): its bytes are not on this PC, and reading it makes Windows
+/// download it first, which fails while offline.
+pub fn cloud_only(p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        std::fs::symlink_metadata(p).map(|m| is_cloud_only_attributes(m.file_attributes())).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        false
+    }
+}
+
+/// The attribute test behind [`cloud_only`]: OFFLINE, RECALL_ON_OPEN or
+/// RECALL_ON_DATA_ACCESS.
+pub fn is_cloud_only_attributes(attributes: u32) -> bool {
+    const OFFLINE: u32 = 0x0000_1000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    attributes & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
 }
 
 pub fn file_mtime_unix(p: &Path) -> Option<i64> {
@@ -499,6 +597,19 @@ pub fn entropy(b: &[u8]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_round_trip() {
+        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(plain.as_bytes()), enc);
+            assert_eq!(unbase64(enc).unwrap(), plain.as_bytes());
+        }
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(unbase64(&base64(&all)).unwrap(), all);
+        assert_eq!(unbase64("Zm9v\r\nYmFy").unwrap(), b"foobar");
+        assert!(unbase64("Zm9v!").is_none());
+        assert!(unbase64("Zg==Zg").is_none());
+    }
 
     #[test]
     fn hex_round_trip() {

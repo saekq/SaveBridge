@@ -160,6 +160,9 @@ pub fn report(set: &SaveSet, keys: &crate::keys::KeyBundle) -> Report {
             b.add("size", "Container sizes", Status::Warn, format!("over 16 MB: {}", big.join(", ")));
         }
     }
+    if let Some(n) = crate::convert::cloud_note(set) {
+        b.add("cloud", "Files on this PC", Status::Warn, n.message);
+    }
     let payloads: usize = set.slots.iter().filter_map(|s| s.meta.get("payloads").and_then(Value::as_arr)).map(Vec::len).sum();
     if payloads > 0 {
         b.add("payloads", "Recognized payloads", Status::Pass, format!("{payloads} GTA VI payload header(s) read"));

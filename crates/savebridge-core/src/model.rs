@@ -100,8 +100,10 @@ impl BlobData {
     }
 
     /// Streams the bytes into `out` without holding them all in memory.
+    /// Copies the bytes into `out`, counted for progress (see [`crate::progress`]).
     pub fn copy_into(&self, out: &mut dyn std::io::Write) -> Result<u64> {
-        use std::io::{Read, Seek, SeekFrom};
+        use std::io::{Read, Seek, SeekFrom, Write as _};
+        let mut out = crate::progress::Counted { inner: out };
         match self {
             BlobData::Mem(v) => {
                 out.write_all(v)?;
@@ -109,12 +111,12 @@ impl BlobData {
             }
             BlobData::File(p) => {
                 let mut f = std::fs::File::open(p).map_err(|e| SbError::io(e, p))?;
-                Ok(std::io::copy(&mut f, out)?)
+                Ok(std::io::copy(&mut f, &mut out)?)
             }
             BlobData::FileRange { path, offset, len } => {
                 let mut f = std::fs::File::open(path).map_err(|e| SbError::io(e, path))?;
                 f.seek(SeekFrom::Start(*offset))?;
-                Ok(std::io::copy(&mut f.take(*len), out)?)
+                Ok(std::io::copy(&mut f.take(*len), &mut out)?)
             }
         }
     }

@@ -1,44 +1,111 @@
 name: Release
 
-# Push a version tag (for example `git tag v0.1.0 && git push origin v0.1.0`)
-# to build, test and publish the Windows download.
+# Push a version tag (for example `git tag v0.2.0 && git push origin v0.2.0`)
+# to test and build SaveBridge for Windows, Linux (Steam Deck included) and
+# macOS, and publish them with SHA-256 sums, GitHub build attestations and
+# the matching CHANGELOG.md section as the release notes.
 
 on:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows:
-    name: Windows x64
-    runs-on: windows-latest
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest, dist: windows-x64 }
+          - { name: Linux x64 (static, runs on the Steam Deck), os: ubuntu-latest, dist: linux-x64 }
+          - { name: macOS (Apple silicon and Intel), os: macos-latest, dist: macos-universal }
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          case "${{ matrix.dist }}" in
+            linux-x64) rustup target add x86_64-unknown-linux-musl; sudo apt-get update -q && sudo apt-get install -yq musl-tools ;;
+            macos-universal) rustup target add aarch64-apple-darwin x86_64-apple-darwin ;;
+          esac
 
       - name: Tests
         run: cargo test --workspace --locked
 
-      - name: Release build
-        run: cargo build --release --locked
+      - name: Self-test
+        run: cargo run --release --locked --quiet --bin savebridge -- selftest
 
-      - name: Package
-        shell: pwsh
+      - name: Build and package
+        shell: bash
         run: |
-          $name = "SaveBridge-${{ github.ref_name }}-windows-x64"
-          New-Item -ItemType Directory -Path $name | Out-Null
-          Copy-Item target/release/savebridge.exe, target/release/savebridge-gui.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.md -Destination $name
-          Compress-Archive -Path $name -DestinationPath "$name.zip"
-          (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          set -euo pipefail
+          name="SaveBridge-${GITHUB_REF_NAME}-${{ matrix.dist }}"
+          mkdir -p "$name" dist
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md "$name/"
+          case "${{ matrix.dist }}" in
+            windows-x64)
+              cargo build --release --locked
+              cp target/release/savebridge.exe target/release/savebridge-gui.exe "$name/"
+              7z a -tzip "dist/$name.zip" "$name" > /dev/null ;;
+            linux-x64)
+              cargo build --release --locked --target x86_64-unknown-linux-musl
+              cp target/x86_64-unknown-linux-musl/release/savebridge target/x86_64-unknown-linux-musl/release/savebridge-gui "$name/"
+              tar -czf "dist/$name.tar.gz" "$name" ;;
+            macos-universal)
+              cargo build --release --locked --target aarch64-apple-darwin
+              cargo build --release --locked --target x86_64-apple-darwin
+              for b in savebridge savebridge-gui; do
+                lipo -create -output "$name/$b" "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
+              done
+              tar -czf "dist/$name.tar.gz" "$name" ;;
+          esac
+          ls -l dist
 
-      - name: Publish the release
-        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.dist }}
+          path: dist/*
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: SHA-256 sums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Build attestations (who built each file, from which commit)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          printf '\n---\n\nVerify a download: `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash` on Windows), and `gh attestation verify <file> --repo %s`.\n' "$GITHUB_REPOSITORY" >> notes.md
+          cat notes.md
+
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $name = "SaveBridge-${{ github.ref_name }}-windows-x64"
-          gh release create "${{ github.ref_name }}" "$name.zip" "$name.zip.sha256" --title "SaveBridge ${{ github.ref_name }}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "SaveBridge $GITHUB_REF_NAME" --notes-file notes.md

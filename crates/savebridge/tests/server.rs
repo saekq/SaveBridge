@@ -148,6 +148,22 @@ fn window_server_end_to_end() {
     let hex = sb.post("/api/hex", Value::obj().with("path", src.as_str()).with("format", "ps5-folder").with("slot", "SAVEDATA00").with("blob", "sce_sys/param.sfo").with("system", true));
     assert!(hex.get("highlights").and_then(Value::as_arr).map(|h| !h.is_empty()).unwrap_or(false), "param.sfo fields are pointed out");
 
+    // naming the game behind a title ID SaveBridge has no profile for, and
+    // a field map of its own file shown in the hex view
+    let named = sb.post("/api/profiles/name", Value::obj().with("name", "Server Test Game").with("ps_title_id", "PPSA01234"));
+    assert_eq!(named.pointer("profile/name").and_then(Value::as_str), Some("Server Test Game"), "{}", named.to_string_compact());
+    let file = named.pointer("profile/path").and_then(Value::as_str).expect("written to a file").to_string();
+    let mut prof = json::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    prof.set("fields", Value::Arr(vec![Value::obj().with("file", "save.dat").with("at", 4).with("type", "u32").with("name", "level")]));
+    std::fs::write(&file, prof.to_string_pretty()).unwrap();
+    let listed = sb.get("/api/profiles");
+    assert!(listed.get("problems").and_then(Value::as_arr).map(Vec::is_empty).unwrap_or(false), "{}", listed.to_string_compact());
+    let insp = sb.post("/api/inspect", Value::obj().with("path", src.as_str()).with("format", "ps5-folder"));
+    assert_eq!(insp.pointer("profile/name").and_then(Value::as_str), Some("Server Test Game"));
+    let hex = sb.post("/api/hex", Value::obj().with("path", src.as_str()).with("format", "ps5-folder").with("slot", "SAVEDATA00").with("blob", "save.dat"));
+    let hl = hex.get("highlights").and_then(Value::as_arr).cloned().unwrap_or_default();
+    assert!(hl.iter().any(|h| h.str_or("label", "").starts_with("level (u32)") && h.get("offset").and_then(Value::as_u64) == Some(4) && h.get("length").and_then(Value::as_u64) == Some(4)), "{hl:?}");
+
     // the wizard: preview, then convert into a ScarlettPort folder
     let saves = root.join("LocalAppData").join("ScarlettPort").join("data").join("7952987A").join("saves");
     let req = Value::obj()
@@ -175,6 +191,8 @@ fn window_server_end_to_end() {
     let st = wait(job.str_or("job", ""));
     assert_eq!(st.str_or("state", ""), "done", "{}", st.to_string_compact());
     assert_eq!(st.pointer("results/0/report/verified").and_then(Value::as_bool), Some(true));
+    let (done, total) = (st.pointer("progress/done").and_then(Value::as_u64), st.pointer("progress/total").and_then(Value::as_u64));
+    assert!(total.unwrap_or(0) > 0 && done == total, "bytes written are reported: {done:?} of {total:?}");
     let stages: Vec<String> = st.get("events").and_then(Value::as_arr).unwrap().iter().filter(|e| e.str_or("type", "") == "stage").map(|e| e.str_or("id", "").to_string()).collect();
     assert_eq!(stages.first().map(String::as_str), Some("detect"));
     assert_eq!(stages.last().map(String::as_str), Some("verify"));

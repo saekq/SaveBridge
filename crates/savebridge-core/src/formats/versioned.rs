@@ -447,7 +447,7 @@ impl Format for Versioned {
                 let names: Vec<&str> = blobs.iter().map(|b| b.name.as_str()).collect();
                 let display = if s.display_name.is_empty() { s.name.as_str() } else { s.display_name.as_str() };
                 let manifest = build_manifest(&s.name, display, &names);
-                std::fs::write(staged.join(MANIFEST), &manifest).map_err(|e| SbError::io(e, &staged))?;
+                crate::util::write_synced(&staged.join(MANIFEST), &manifest).map_err(|e| SbError::io(e, &staged))?;
                 let committed = dir.join(format!("v{number}"));
                 crate::util::rename_replace(&staged, &committed).map_err(|e| SbError::io(e, &committed))?;
                 report.written.push(committed);

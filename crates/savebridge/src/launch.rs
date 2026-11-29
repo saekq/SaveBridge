@@ -1,7 +1,8 @@
 //! The few things that talk to the desktop: opening the app window, the
 //! native folder picker, revealing a folder, and protecting remembered keys
-//! with the Windows user's DPAPI. All of it goes through programs Windows
-//! ships (Edge, PowerShell, Explorer), so there is no unsafe code here.
+//! with the Windows user's DPAPI. The window and Explorer are programs
+//! Windows ships (Edge or Chrome, Explorer); the folder dialog and DPAPI are
+//! called directly in `win.rs`. No PowerShell, no scripts.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,7 +42,7 @@ pub fn open_app_window(url: &str) -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(url).spawn();
+        let _ = Command::new("open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         "default browser".into()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -51,37 +52,19 @@ pub fn open_app_window(url: &str) -> String {
     }
 }
 
-/// Runs a PowerShell script (Windows PowerShell 5.1, STA), passing text in
-/// through stdin; returns stdout.
-#[cfg(windows)]
-fn powershell(script: &str, input: &str) -> Option<String> {
-    use std::io::Write;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .ok()?;
-    child.stdin.take()?.write_all(input.as_bytes()).ok()?;
-    let out = child.wait_with_output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-/// The native "choose a folder" dialog; `None` if cancelled or unavailable.
+/// The native "choose a folder" dialog: `None` when this system has none
+/// (the window then uses its own folder browser), `Some(None)` when the
+/// user cancelled.
 pub fn pick_folder(title: &str) -> Option<Option<PathBuf>> {
     #[cfg(windows)]
     {
-        let script = "Add-Type -AssemblyName System.Windows.Forms; \
-            $t = [Console]::In.ReadToEnd(); \
-            $owner = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false}; \
-            $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = $t; $d.ShowNewFolderButton = $true; \
-            if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }";
-        let out = powershell(script, title)?;
-        Some(if out.is_empty() { None } else { Some(PathBuf::from(out)) })
+        match crate::win::pick_folder(title) {
+            Ok(choice) => Some(choice),
+            Err(e) => {
+                crate::server::log(&format!("folder dialog: {e}; using the built-in folder browser"));
+                None
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -122,15 +105,12 @@ pub fn can_protect() -> bool {
     cfg!(windows)
 }
 
-/// Protects text for the current Windows user (DPAPI, CurrentUser scope).
+/// Protects text for the current Windows user (DPAPI, CurrentUser scope);
+/// the result is base64 text, as `keys.dpapi` has always held.
 pub fn protect(plain: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let script = "Add-Type -AssemblyName System.Security; $t = [Console]::In.ReadToEnd(); \
-            $b = [Text.Encoding]::UTF8.GetBytes($t); \
-            $p = [Security.Cryptography.ProtectedData]::Protect($b, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser); \
-            [Console]::Out.Write([Convert]::ToBase64String($p))";
-        powershell(script, plain)
+        crate::win::protect(plain.as_bytes()).map(|b| savebridge_core::util::base64(&b))
     }
     #[cfg(not(windows))]
     {
@@ -142,11 +122,8 @@ pub fn protect(plain: &str) -> Option<String> {
 pub fn unprotect(blob_b64: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let script = "Add-Type -AssemblyName System.Security; $t = [Console]::In.ReadToEnd().Trim(); \
-            $p = [Convert]::FromBase64String($t); \
-            $b = [Security.Cryptography.ProtectedData]::Unprotect($p, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser); \
-            [Console]::Out.Write([Text.Encoding]::UTF8.GetString($b))";
-        powershell(script, blob_b64)
+        let blob = savebridge_core::util::unbase64(blob_b64.trim())?;
+        crate::win::unprotect(&blob).and_then(|b| String::from_utf8(b).ok())
     }
     #[cfg(not(windows))]
     {

@@ -31,7 +31,10 @@ cargo test
 `savebridge-core` also has `tests/adversarial.rs`: hostile inputs that must
 fail cleanly (corrupted saves from every layout, hostile PS5 images, noise
 into every binary parser, hostile names into every writer, two writes into
-one folder at once). It runs a short pass by default; the long fuzz is
+one folder at once, every writer cut off part-way as a full drive would cut
+it, a power cut between the two renames of a slot swap, a busy folder that
+must say who holds it, and, on Windows, a save the game still has open).
+It runs a short pass by default; the long fuzz is
 
 ```powershell
 $env:SB_FUZZ_ITERS = 2500; cargo test -p savebridge-core --test adversarial
@@ -47,7 +50,18 @@ on a free port and drives it over sockets: the session key, `Host` and
 `Origin` checks, the page's content security policy, then scan, inspect, hex,
 preview, convert, a refused and an accepted replacement with its backup, SBIF
 export, a dropped folder (including an upload path with `..`, which must be
-refused), and the Key Manager returning fingerprints, never key values.
+refused), naming a game and a field map from its profile in the hex view,
+the bytes-written progress, and the Key Manager returning fingerprints,
+never key values.
+
+`savebridge-core` (`tests/profiles.rs`) checks game profiles from the
+profiles folder (a broken and an oversized file are skipped with a reason),
+naming a game's PlayStation and Xbox copies into one profile, a profile that
+confirms cross-platform saves, and finding a save inside a Wine prefix.
+
+On Windows only, `crates/savebridge/tests/windows.rs` checks the folder
+dialog's plumbing without showing it, a DPAPI round trip, and that keys
+remembered by 0.1.0 (through PowerShell) still open.
 
 ## 2. Self-test of a build
 
@@ -55,8 +69,9 @@ refused), and the Key Manager returning fingerprints, never key values.
 target\release\savebridge.exe selftest
 ```
 
-The crypto known-answer tests, inside the program you ship. The window runs
-the same from **Expert > Self-test**.
+The crypto known-answer tests, inside the program you ship (on Windows also
+the folder dialog's plumbing and a DPAPI round trip). The window runs the
+same from **Expert > Self-test**.
 
 ## 3. Cross-check with the layers' own tools
 
@@ -105,13 +120,30 @@ Set those variables only in that PowerShell window: they point SaveBridge,
 and anything else started from it, at the throwaway folder.
 
 The smoke test opens the library, a save's details, the hex view, all three
-wizard steps with a real conversion, a second run that has to be confirmed
-and is backed up, an encrypted image with no key and then with a wrong key,
-Key Manager, Backups, Settings, the built-in folder browser (skipped on
-Windows, where **Add saves** opens the system's folder dialog), the self-test,
-Spanish and Hungarian, a batch selection, dark theme and a narrow window. It fails on any console error, failed request or stray
-`null` on screen, and repeats the API security checks from outside. The
-screenshots land in `--shots`.
+wizard steps with a real conversion (the one-time "Before you move a save"
+notice, and the bytes written), a second run that has to be confirmed and is
+backed up, naming a game SaveBridge has no profile for, an encrypted image
+with no key and then with a wrong key, Key Manager, Backups, Settings, the
+built-in folder browser (skipped on Windows, where **Add saves** opens the
+system's folder dialog), the self-test, Spanish and Hungarian, a batch
+selection, dark theme and a narrow window. It fails on any console error,
+failed request or stray `null` on screen, and repeats the API security
+checks from outside. The screenshots land in `--shots`.
+
+With the same window still open, the accessibility check:
+
+```powershell
+python -I tests\ui\a11y.py --url (Get-Content C:\Temp\sb-ui\url.txt) `
+    --chrome "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+```
+
+It reads Chrome's accessibility tree (what NVDA and Narrator read) on the
+library, the details, both wizard steps, Settings, the name-a-game dialog,
+Keys, the command palette, the Expert workspace and Backups, in the dark and
+the light theme, and fails on a control
+or dialog without a name, a clickable element Tab can't reach, a duplicate id,
+or text under 4.5:1 contrast (3:1 for large text). It doesn't replace a
+person using a screen reader.
 
 ## 5. Strings
 

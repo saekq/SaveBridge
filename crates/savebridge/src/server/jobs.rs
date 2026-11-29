@@ -17,6 +17,8 @@ pub struct Job {
     pub started: Instant,
     pub total: usize,
     pub current: usize,
+    /// Bytes written and to write in the current item's write stage.
+    pub progress: (u64, u64),
 }
 
 impl Job {
@@ -32,6 +34,7 @@ impl Job {
             .with("elapsed_ms", self.started.elapsed().as_millis() as u64)
             .with("total", self.total)
             .with("current", self.current)
+            .with("progress", Value::obj().with("done", self.progress.0).with("total", self.progress.1))
     }
 }
 
@@ -62,10 +65,15 @@ pub fn spawn_convert(jobs: &Jobs, requests: Vec<Request>) -> String {
         started: Instant::now(),
         total: requests.len(),
         current: 0,
+        progress: (0, 0),
     }));
     jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), job.clone());
     std::thread::spawn(move || {
         let mut failed = 0;
+        let jp = job.clone();
+        savebridge_core::progress::set_sink(Some(Box::new(move |done, total| {
+            jp.lock().unwrap_or_else(|e| e.into_inner()).progress = (done, total);
+        })));
         for (i, req) in requests.iter().enumerate() {
             job.lock().unwrap_or_else(|e| e.into_inner()).current = i;
             let j2 = job.clone();
@@ -81,10 +89,11 @@ pub fn spawn_convert(jobs: &Jobs, requests: Vec<Request>) -> String {
                 }
                 Err(_) => {
                     failed += 1;
-                    j.results.push(Value::obj().with("item", i).with("ok", false).with("error", Value::obj().with("error", "IO_ERROR").with("message", "internal error (panic); see the log")));
+                    j.results.push(Value::obj().with("item", i).with("ok", false).with("error", savebridge_core::SbError::code(savebridge_core::Code::INTERNAL).to_json()));
                 }
             }
         }
+        savebridge_core::progress::set_sink(None);
         let mut j = job.lock().unwrap_or_else(|e| e.into_inner());
         j.current = j.total;
         j.state = if failed == 0 { "done" } else if failed == j.total { "failed" } else { "partial" };
@@ -98,12 +107,12 @@ pub fn spawn_convert(jobs: &Jobs, requests: Vec<Request>) -> String {
 /// An SBIF export as a job.
 pub fn spawn_export(jobs: &Jobs, source: std::path::PathBuf, format: Option<String>, output: std::path::PathBuf, keys: savebridge_core::keys::KeyBundle) -> String {
     let id = savebridge_core::util::hex(&savebridge_core::util::random_bytes(8));
-    let job = Arc::new(Mutex::new(Job { id: id.clone(), kind: "export".into(), state: "running", events: Vec::new(), results: Vec::new(), error: None, started: Instant::now(), total: 1, current: 0 }));
+    let job = Arc::new(Mutex::new(Job { id: id.clone(), kind: "export".into(), state: "running", events: Vec::new(), results: Vec::new(), error: None, started: Instant::now(), total: 1, current: 0, progress: (0, 0) }));
     jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), job.clone());
     std::thread::spawn(move || {
         let push = |v: Value| job.lock().unwrap_or_else(|e| e.into_inner()).events.push(v);
         push(Value::obj().with("type", "stage").with("id", "read").with("label", "Reading the save").with("item", 0));
-        let r = (|| -> savebridge_core::Result<Value> {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> savebridge_core::Result<Value> {
             let set = convert::read(&source, format.as_deref(), &keys)?;
             push(Value::obj().with("type", "stage").with("id", "write").with("label", "Writing SBIF").with("item", 0));
             savebridge_core::sbif::write_file(&set, &output)?;
@@ -113,7 +122,8 @@ pub fn spawn_export(jobs: &Jobs, source: std::path::PathBuf, format: Option<Stri
                 .with("output", output.display().to_string())
                 .with("verified", back.semantic_hash() == set.semantic_hash())
                 .with("semantic_hash", savebridge_core::util::hex(&set.semantic_hash())))
-        })();
+        }))
+        .unwrap_or_else(|_| Err(savebridge_core::SbError::code(savebridge_core::Code::INTERNAL)));
         let mut j = job.lock().unwrap_or_else(|e| e.into_inner());
         j.current = 1;
         match r {

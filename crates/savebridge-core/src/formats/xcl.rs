@@ -209,24 +209,26 @@ impl Format for Xcl {
             return Ok(report);
         }
         let _lock = super::TargetLock::take(&plan.readback_root)?;
+        // Every blob of every container is written first, then all are
+        // renamed into place: a write cut off part-way changes nothing.
+        let mut staging = super::Staging::new();
+        let mut done = Vec::new();
         for s in &set.slots {
             let dir = plan.readback_root.join(xcl_enc(&s.name));
             if is_container(&dir) && !opts.overwrite {
                 return Err(SbError::code(Code::TARGET_EXISTS).ctx("container", s.name.as_str()).ctx("path", dir.display().to_string()));
             }
             let bdir = dir.join("b");
-            std::fs::create_dir_all(&bdir).map_err(|e| SbError::io(e, &bdir))?;
-            let keep: std::collections::HashSet<String> = s.blobs.iter().map(|b| xcl_enc(&b.name)).collect();
+            staging.dir(&bdir)?;
             for b in &s.blobs {
-                let path = bdir.join(xcl_enc(&b.name));
                 let tmp = bdir.join(format!("{XCL_TMP_PREFIX}{}.{}", std::process::id(), crate::util::hex(&random_bytes(4))));
-                super::copy_blob_to(&tmp, b).map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    e
-                })?;
-                crate::util::rename_replace(&tmp, &path).map_err(|e| SbError::io(e, &path))?;
-                report.written.push(path);
+                staging.blob(tmp, bdir.join(xcl_enc(&b.name)), b)?;
             }
+            let keep: std::collections::HashSet<String> = s.blobs.iter().map(|b| xcl_enc(&b.name)).collect();
+            done.push((s, dir, bdir, keep));
+        }
+        report.written.extend(staging.commit()?);
+        for (s, dir, bdir, keep) in done {
             // The container is replaced as a whole: blobs the new set lacks go.
             for e in read_dir_sorted(&bdir).unwrap_or_default() {
                 let f = e.file_name().to_string_lossy().into_owned();
@@ -249,7 +251,12 @@ impl Format for Xcl {
 /// `gamesave` folders under the XCL data root: `(identity, path)`.
 pub fn gamesave_roots() -> Vec<(String, PathBuf)> {
     let Some(root) = data_root() else { return Vec::new() };
-    read_dir_sorted(&root)
+    gamesave_roots_in(&root)
+}
+
+/// `gamesave` folders under an XCL data root.
+pub fn gamesave_roots_in(root: &Path) -> Vec<(String, PathBuf)> {
+    read_dir_sorted(root)
         .unwrap_or_default()
         .into_iter()
         .filter(|e| e.path().join("gamesave").is_dir())

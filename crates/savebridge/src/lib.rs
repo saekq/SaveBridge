@@ -6,6 +6,8 @@ pub mod launch;
 pub mod server;
 pub mod settings;
 pub mod ui;
+#[cfg(windows)]
+pub mod win;
 
 /// Entry of the windowless `savebridge-gui` program: open the window, quit
 /// when it has been closed.

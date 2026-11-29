@@ -176,24 +176,25 @@ impl Format for Gta6rt {
         }
         let _lock = super::TargetLock::take(&plan.readback_root)?;
         let user = plan.readback_root.join(USER_DIR);
+        // All blobs first, then all renames: a cut-off write changes nothing.
+        let mut staging = super::Staging::new();
+        let mut done = Vec::new();
         for s in &set.slots {
             let dir = user.join(gta6rt_encode(&s.name));
             if dir.is_dir() && !blobs_in(&dir).is_empty() && !opts.overwrite {
                 return Err(SbError::code(Code::TARGET_EXISTS).ctx("container", s.name.as_str()).ctx("path", dir.display().to_string()));
             }
-            std::fs::create_dir_all(&dir).map_err(|e| SbError::io(e, &dir))?;
-            let keep: std::collections::HashSet<String> = s.blobs.iter().map(|b| gta6rt_encode(&b.name)).collect();
+            staging.dir(&dir)?;
             for b in &s.blobs {
-                let path = dir.join(gta6rt_encode(&b.name));
                 // the shim's own temporary name: "<blob>~", which no encoded name ends with
                 let tmp = dir.join(format!("{}~", gta6rt_encode(&b.name)));
-                super::copy_blob_to(&tmp, b).map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    e
-                })?;
-                crate::util::rename_replace(&tmp, &path).map_err(|e| SbError::io(e, &path))?;
-                report.written.push(path);
+                staging.blob(tmp, dir.join(gta6rt_encode(&b.name)), b)?;
             }
+            let keep: std::collections::HashSet<String> = s.blobs.iter().map(|b| gta6rt_encode(&b.name)).collect();
+            done.push((s, dir, keep));
+        }
+        report.written.extend(staging.commit()?);
+        for (s, dir, keep) in done {
             for (name, p) in blobs_in(&dir) {
                 if !keep.contains(&gta6rt_encode(&name)) {
                     std::fs::remove_file(&p).map_err(|e| SbError::io(e, &p))?;

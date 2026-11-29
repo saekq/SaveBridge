@@ -32,6 +32,8 @@ USAGE
   savebridge backups                  backups SaveBridge made, newest first
   savebridge restore <backup folder>  put a backup back
   savebridge keys check <keys.json>   what a keys file holds (fingerprints only)
+  savebridge profiles                 game profiles: built-in and yours, and any that were skipped
+  savebridge profiles check <file>    check a game profile you wrote (see docs/PROFILES.md)
   savebridge errors                   the error codes and what to do about each
   savebridge selftest                 known-answer tests of the crypto in this build
   savebridge version
@@ -165,6 +167,7 @@ pub fn main(argv: Vec<String>) -> i32 {
         "backups" => cmd_backups(json),
         "restore" => cmd_restore(&args, json),
         "keys" => cmd_keys(&args, json),
+        "profiles" => cmd_profiles(&args, json),
         "errors" => {
             if json {
                 print_json(&savebridge_core::error::catalog());
@@ -334,8 +337,21 @@ fn request_from_args(a: &Args) -> Result<Request> {
 }
 
 fn cmd_convert(a: &Args, json: bool) -> Result<i32> {
+    use std::io::IsTerminal;
     let req = request_from_args(a)?;
-    let report = convert::convert(&req, &mut |e| {
+    // On a terminal, a write of more than a few megabytes shows how far it is.
+    let live = !json && std::io::stderr().is_terminal();
+    if live {
+        savebridge_core::progress::set_sink(Some(Box::new(|done, total| {
+            if total >= 8 << 20 {
+                eprint!("\r  {:>3}%  {} of {}   ", done * 100 / total.max(1), savebridge_core::util::human_bytes(done), savebridge_core::util::human_bytes(total));
+                if done >= total {
+                    eprintln!();
+                }
+            }
+        })));
+    }
+    let result = convert::convert(&req, &mut |e| {
         if !json {
             match e {
                 Event::Stage { label, .. } => println!("→ {label}"),
@@ -343,7 +359,11 @@ fn cmd_convert(a: &Args, json: bool) -> Result<i32> {
                 Event::Note(n) => println!("  {} {} {}", sev_mark(n.severity), n.code.as_str(), n.message),
             }
         }
-    })?;
+    });
+    if live {
+        savebridge_core::progress::set_sink(None);
+    }
+    let report = result?;
     if json {
         print_json(&report.to_json());
     } else {
@@ -461,8 +481,60 @@ fn cmd_keys(a: &Args, json: bool) -> Result<i32> {
     Ok(0)
 }
 
+fn cmd_profiles(a: &Args, json: bool) -> Result<i32> {
+    if a.pos.get(1).map(String::as_str) == Some("check") {
+        let path = need_path(a, 2, "the profile file to check")?;
+        return match savebridge_core::profiles::check_file(&path) {
+            Ok(p) => {
+                if json {
+                    print_json(&Value::obj().with("ok", true).with("profile", p.to_json()));
+                } else {
+                    println!("✓ {} ({}): {} title id(s), {} field map(s)", p.name, p.id, p.ps_title_ids.len() + usize::from(p.xbox_title_id.is_some()), p.fields.len());
+                }
+                Ok(0)
+            }
+            Err(reason) => {
+                if json {
+                    print_json(&Value::obj().with("ok", false).with("reason", reason.as_str()));
+                } else {
+                    eprintln!("✗ {}: {reason}", path.display());
+                }
+                Ok(1)
+            }
+        };
+    }
+    let (all, problems) = savebridge_core::profiles::load();
+    if json {
+        print_json(
+            &Value::obj()
+                .with("profiles", Value::Arr(all.iter().map(|p| p.to_json()).collect()))
+                .with("problems", Value::Arr(problems.iter().map(|p| p.to_json()).collect()))
+                .with("folder", savebridge_core::profiles::user_dir().display().to_string()),
+        );
+    } else {
+        println!("Your profiles live in {}", savebridge_core::profiles::user_dir().display());
+        for p in &all {
+            let mut ids: Vec<String> = p.ps_title_ids.clone();
+            ids.extend(p.xbox_title_id.clone());
+            ids.extend(p.package.clone());
+            println!("  {:<32} {:<9} {}", p.name, p.source, ids.join(", "));
+        }
+        for pr in &problems {
+            println!("  ✗ {}: {}", pr.path.display(), pr.reason);
+        }
+    }
+    Ok(if problems.is_empty() { 0 } else { 1 })
+}
+
 fn cmd_selftest(json: bool) -> Result<i32> {
-    let results = savebridge_core::crypto::self_test();
+    #[allow(unused_mut)]
+    let mut results: Vec<(&str, bool)> = savebridge_core::crypto::self_test();
+    #[cfg(windows)]
+    {
+        results.push(("Windows folder dialog (IFileOpenDialog, not shown)", crate::win::dialog_self_test().is_ok()));
+        let round = crate::launch::protect("selftest").and_then(|b| crate::launch::unprotect(&b));
+        results.push(("Windows DPAPI round trip for this user", round.as_deref() == Some("selftest")));
+    }
     let ok = results.iter().all(|(_, r)| *r);
     if json {
         print_json(&Value::obj().with("ok", ok).with("tests", Value::Arr(results.iter().map(|(n, r)| Value::obj().with("name", *n).with("ok", *r)).collect())).with(
@@ -473,7 +545,7 @@ fn cmd_selftest(json: bool) -> Result<i32> {
         for (n, r) in &results {
             println!("{} {n}", if *r { "✓" } else { "✗" });
         }
-        println!("{}", if ok { "All known-answer tests passed." } else { "A known-answer test FAILED: do not use this build." });
+        println!("{}", if ok { "All checks passed." } else { "A check FAILED: do not use this build, and please report it." });
         println!("This build embeds no vendor keys; the only constants in its crypto are the public test vectors above.");
     }
     Ok(if ok { 0 } else { 1 })

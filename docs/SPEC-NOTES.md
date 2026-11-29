@@ -131,7 +131,9 @@ library; it was left out.
 
 **Remembered keys** (Rev. 2: Windows Credential Manager). Opt-in, encrypted
 with DPAPI for the Windows user, in `%LOCALAPPDATA%\SaveBridge\keys.dpapi`.
-Same protection, no size limit, no unsafe code. See [KEYS.md](KEYS.md).
+Same protection, no size limit. (0.1.0 called DPAPI through PowerShell;
+0.2.0 calls it directly, in the one file that holds unsafe code.) See
+[KEYS.md](KEYS.md).
 
 **SBIF** (Rev. 0: JSON or CBOR with base64 blobs; Rev. 1: binary SBIF-Exec
 with a fixed entry table). SBIF v1 joins them: a 64-byte binary header, the

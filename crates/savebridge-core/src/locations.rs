@@ -30,41 +30,74 @@ fn push(out: &mut Vec<Found>, d: Option<Detection>, origin: &str, hint: Value) {
     }
 }
 
-/// Saves in every known location on this machine.
+/// Saves in every known location on this machine: `%LOCALAPPDATA%` (or its
+/// stand-in on Linux and macOS), and the `AppData\Local` of every Proton,
+/// Wine, CrossOver or similar prefix (see [`crate::prefixes`]).
 pub fn scan_known() -> Vec<Found> {
     let mut out = Vec::new();
     for (pkg, store) in formats::wgs::discover_stores() {
         push(&mut out, formats::wgs::WGS.detect(&store), "Xbox app (Game Pass)", Value::obj().with("package", pkg));
     }
     let base = local_app_data();
-    let scarlett_data = std::env::var_os("SCARLETT_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| base.as_ref().map(|b| b.join("ScarlettPort").join("data")));
-    let mut versioned_roots: Vec<(&'static str, PathBuf)> = Vec::new();
-    if let Some(d) = scarlett_data {
-        versioned_roots.push(("ScarlettPort", d));
+    let env_dir = |var: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let scarlett = env_dir("SCARLETT_DATA_DIR").or_else(|| base.as_ref().map(|b| b.join("ScarlettPort").join("data")));
+    let leonida = env_dir("LEONIDA_DATA_DIR").or_else(|| base.as_ref().map(|b| b.join("leonida").join("data")));
+    scan_layers(&mut out, scarlett, base.as_ref().map(|b| b.join("victory").join("data")), leonida, formats::xcl::data_root(), formats::gta6rt::save_root(), "");
+    for p in crate::prefixes::discover() {
+        for f in scan_prefix(&p) {
+            if !out.iter().any(|o| o.detection.root == f.detection.root && o.detection.format == f.detection.format) {
+                out.push(f);
+            }
+        }
     }
-    if let Some(b) = &base {
-        versioned_roots.push(("VIctory", b.join("victory").join("data")));
+    out
+}
+
+/// Saves in one Proton, Wine or CrossOver prefix.
+pub fn scan_prefix(p: &crate::prefixes::Prefix) -> Vec<Found> {
+    let mut out = Vec::new();
+    let b = &p.local_app_data;
+    let suffix = format!(" ({})", p.describe());
+    for pkg in read_dir_sorted(&b.join("Packages")).unwrap_or_default() {
+        for store in formats::wgs::stores_in(&pkg.path().join("SystemAppData").join("wgs")) {
+            push(&mut out, formats::wgs::WGS.detect(&store), &format!("Xbox app (Game Pass){suffix}"), Value::obj().with("package", pkg.file_name().to_string_lossy().into_owned()));
+        }
     }
-    let leonida = std::env::var_os("LEONIDA_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| base.as_ref().map(|b| b.join("leonida").join("data")));
-    for (origin, data) in &versioned_roots {
-        for (title, slot, saves) in formats::versioned::saves_roots_under(data) {
-            push(&mut out, formats::versioned::SCARLETT.detect(&saves), &format!("{origin} data"), Value::obj().with("title_id", title).with("slot", slot));
+    scan_layers(
+        &mut out,
+        Some(b.join("ScarlettPort").join("data")),
+        Some(b.join("victory").join("data")),
+        Some(b.join("leonida").join("data")),
+        Some(b.join("XCL")),
+        Some(b.join("Leonida").join("saves")),
+        &suffix,
+    );
+    out
+}
+
+/// The compatibility layers' save folders under one `AppData\Local`.
+fn scan_layers(out: &mut Vec<Found>, scarlett: Option<PathBuf>, victory: Option<PathBuf>, leonida: Option<PathBuf>, xcl: Option<PathBuf>, gta6rt: Option<PathBuf>, suffix: &str) {
+    for (origin, data) in [("ScarlettPort", scarlett), ("VIctory", victory)] {
+        let Some(data) = data else { continue };
+        for (title, slot, saves) in formats::versioned::saves_roots_under(&data) {
+            push(out, formats::versioned::SCARLETT.detect(&saves), &format!("{origin} data{suffix}"), Value::obj().with("title_id", title).with("slot", slot));
         }
     }
     if let Some(data) = leonida {
         for (title, slot, saves) in formats::versioned::saves_roots_under(&data) {
-            push(&mut out, formats::versioned::LEONIDA_D3D12.detect(&saves), "Leonida D3D12 data", Value::obj().with("title_id", title).with("slot", slot));
+            push(out, formats::versioned::LEONIDA_D3D12.detect(&saves), &format!("Leonida D3D12 data{suffix}"), Value::obj().with("title_id", title).with("slot", slot));
         }
     }
-    for (identity, gamesave) in formats::xcl::gamesave_roots() {
-        push(&mut out, formats::xcl::XCL.detect(&gamesave), "XCL data", Value::obj().with("package", identity));
+    if let Some(root) = xcl {
+        for (identity, gamesave) in formats::xcl::gamesave_roots_in(&root) {
+            push(out, formats::xcl::XCL.detect(&gamesave), &format!("XCL data{suffix}"), Value::obj().with("package", identity));
+        }
     }
-    if let Some(root) = formats::gta6rt::save_root() {
+    if let Some(root) = gta6rt {
         if root.join(formats::gta6rt::USER_DIR).is_dir() {
-            push(&mut out, formats::gta6rt::GTA6RT.detect(&root), "Leonida gta6rt saves", Value::obj());
+            push(out, formats::gta6rt::GTA6RT.detect(&root), &format!("Leonida gta6rt saves{suffix}"), Value::obj());
         }
     }
-    out
 }
 
 /// Saves at or under `path`, at most `depth` folders down; a recognized

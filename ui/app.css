@@ -16,8 +16,8 @@
   --line: #222226;
   --line-2: #2E2E34;
   --text: #EDEDEF;
-  --muted: #8A8A93;
-  --dim: #5E5E66;
+  --muted: #A3A3AC;
+  --dim: #909098;
   --on: #FFFFFF;
   --on-ink: #0A0A0A;
   --ok: #6FD49A;
@@ -50,14 +50,14 @@
   --line: #E3E3E8;
   --line-2: #D3D3DA;
   --text: #141416;
-  --muted: #5B5B64;
-  --dim: #8A8A93;
+  --muted: #4A4A52;
+  --dim: #5F5F67;
   --on: #0A0A0A;
   --on-ink: #FFFFFF;
-  --ok: #1E8A56;
-  --warn: #9A6A00;
-  --err: #C4382D;
-  --info: #2D62C8;
+  --ok: #17744A;
+  --warn: #875C00;
+  --err: #B3261E;
+  --info: #2556B5;
   --hl: rgba(212, 160, 23, .16);
   --hl-line: rgba(154, 106, 0, .5);
   --sel: rgba(10, 10, 10, .12);
@@ -299,6 +299,7 @@ select.in { appearance: none; padding-right: 28px; background-image: linear-grad
 .note.info .ic { color: var(--info); }
 .note b { font-weight: 600; display: block; color: var(--text); overflow-wrap: anywhere; }
 .note .fix { color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.note .detail { color: var(--text); margin-top: 2px; overflow-wrap: anywhere; }
 .note .code { color: var(--dim); font: 600 10.5px var(--mono); margin-top: 4px; }
 .notes-plain { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 
@@ -455,6 +456,14 @@ select.in { appearance: none; padding-right: 28px; background-image: linear-grad
 .callout { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 7%, transparent); margin-top: 10px; }
 .callout svg { width: 15px; height: 15px; color: var(--warn); margin-top: 1px; }
 .callout.bad { border-color: color-mix(in srgb, var(--err) 40%, transparent); background: color-mix(in srgb, var(--err) 7%, transparent); }
+.callout.info { border-color: color-mix(in srgb, var(--info) 40%, transparent); background: color-mix(in srgb, var(--info) 7%, transparent); }
+.callout.info svg { color: var(--info); }
+.callout .risks { margin: 6px 0 10px; padding-left: 18px; color: var(--muted); display: grid; gap: 4px; list-style: disc; }
+.meter { margin: 8px 0 0; min-height: 1.4em; }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--info); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.linkish:hover { color: var(--text); }
+dl.ids { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 14px 0 0; color: var(--muted); }
+dl.ids dd { margin: 0; color: var(--text); }
 .callout.bad svg { color: var(--err); }
 .callout b { display: block; }
 .toggles { border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; margin-top: 8px; }
@@ -586,6 +595,10 @@ details.more > summary:hover { color: var(--text); background: var(--hover); }
 .hex-row .ch { color: var(--muted); padding: 0 .5px; border-radius: 2px; }
 .hex-row .ch.dot { color: var(--dim); }
 .hex-row .ch.hl { background: var(--hl); }
+/* Zero bytes and dots stay readable (4.5:1) on a highlight, and the
+   selected byte keeps its own colors inside a highlighted field. */
+.hex-row .by.hl.z, .hex-row .ch.hl.dot { color: var(--muted); }
+.hex-row .by.sel.hl, .hex-row .ch.sel.hl { background: var(--on); color: var(--on-ink); }
 .hex-foot { display: flex; align-items: center; gap: 10px; padding: 6px 14px; border-top: 1px solid var(--line); color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
 .inspector { height: 100%; overflow-y: auto; padding: 12px 14px; background: var(--pane); display: grid; gap: 14px; align-content: start; }
 .inspector h3 { font: 700 11px var(--disp); color: var(--dim); letter-spacing: .08em; text-transform: uppercase; }

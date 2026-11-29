@@ -246,9 +246,12 @@ function statusPill(key, small) {
 }
 
 /** The library row's second line: layout, saves, when; or why it can't be read. */
+/** The Proton, Wine or CrossOver prefix a save was found in ("Proton: Driftwood Odyssey"). */
+const prefixOf = (it) => /\(((?:Proton|Wine|Lutris|Heroic|Bottles|CrossOver|Whisky): [^)]*)\)$/.exec(it.origin || "")?.[1] || null;
+
 function rowSub(it) {
   const s = it.summary;
-  if (s) return [fmtName(it.format), s.slots != null ? tn("n_saves", s.slots) : null, shortWhen(s.modified)].filter(Boolean).join(", ");
+  if (s) return [fmtName(it.format), prefixOf(it), s.slots != null ? tn("n_saves", s.slots) : null, shortWhen(s.modified)].filter(Boolean).join(", ");
   const code = S.details.get(itemKey(it))?.data?.error?.error;
   const why = code === "PFS_DECRYPT_FAILED" ? t("key_wrong_short")
     : KEY_CODES.includes(code) || (!code && /key/i.test(it.label)) ? t("key_needed_short")
@@ -433,7 +436,7 @@ function openPalette() {
   if (palEl) return closePalette();
   closePop();
   const input = h("input", { placeholder: t("palette_hint"), "aria-label": t("palette_hint"), autocomplete: "off", spellcheck: "false" });
-  const list = h("div", { class: "pal-list", role: "listbox" });
+  const list = h("div", { class: "pal-list", role: "listbox", "aria-label": t("palette") });
   let sel = 0;
   let shown = [];
   const draw = () => {
@@ -1028,9 +1031,9 @@ function renderDetails() {
   if (data.ok) add(inner, routeRow([it]));
   add(inner, verifySection(it, data));
   if (data.ok) {
-    if (data.profile) {
-      const p = data.profile;
-      add(inner, h("div", { class: "profile" }, h("b", null, t("game_note", { game: p.name })), p.mapping?.note ? h("p", null, p.mapping.note) : null, p.cross_platform?.note ? h("p", null, p.cross_platform.note) : null));
+    const p = data.profile;
+    if (p && (p.notes || p.mapping?.note || p.cross_platform?.note)) {
+      add(inner, h("div", { class: "profile" }, h("b", null, t("game_note", { game: p.name })), p.notes ? h("p", null, p.notes) : null, p.mapping?.note ? h("p", null, p.mapping.note) : null, p.cross_platform?.note ? h("p", null, p.cross_platform.note) : null));
     }
     add(inner, savesSection(it, data.save));
   } else if (KEY_CODES.includes(data.error?.error)) {
@@ -1053,15 +1056,19 @@ function detailHead(it, data) {
   const n = save ? save.slots.length : it.summary?.slots;
   const modified = save ? Math.max(0, ...save.slots.map((s) => s.modified || 0)) : it.summary?.modified;
   const one = !!data;
+  const ids = save?.title || {};
+  const nameable = save && !ids.name && !data.profile && (ids.ps_title_id || ids.xbox_title_id || ids.package);
   return h("div", { class: "head" },
     box,
     h("div", { style: { minWidth: "0" } },
       h("h1", null, title),
       h("div", { class: "sub" },
         h("span", null, icon(platformIcon(it.format), 13), fmtName(it.format)),
+        prefixOf(it) ? h("span", null, icon("drive", 13), prefixOf(it)) : null,
         n != null ? h("span", null, tn("n_saves", n)) : null,
         save ? h("span", { class: "num" }, bytes(save.total_size)) : null,
-        modified ? h("span", null, t("changed_at", { when: when(modified) })) : null)),
+        modified ? h("span", null, t("changed_at", { when: when(modified) })) : null,
+        nameable ? h("button", { class: "linkish", type: "button", onclick: () => openNameGame(it, ids), "data-tip": t("name_game"), "data-tip-sub": t("name_game_tip") }, t("name_game")) : null)),
     h("div", { class: "head-actions" },
       h("button", { class: "b main", type: "button", disabled: !one || !data.ok, onclick: () => openWizard(), "data-tip": t("convert"), "data-tip-sub": t("convert_sub"), "data-kbd": "Ctrl Enter" }, icon("convert"), t("convert")),
       h("button", { class: "b", type: "button", onclick: () => loadDetails(it, true), "data-tip": t("verify_again"), "data-tip-sub": t("verify_again_sub") }, icon("refresh"), t("verify_again_short")),
@@ -1071,6 +1078,43 @@ function detailHead(it, data) {
         [t("reveal"), () => reveal(it.root), { icon: "reveal" }],
         [t("copy_path"), () => copyText(it.root), { icon: "copy" }],
       ].filter(Boolean)) }, icon("more"))));
+}
+
+/** Names a game SaveBridge has no profile for; the name goes into your profiles folder. */
+function openNameGame(it, ids) {
+  const sheet = openSheet({ title: t("name_game") });
+  const yours = (S.info?.profiles || []).filter((p) => p.source === "yours").map((p) => p.name);
+  const list = h("datalist", { id: "known-games" }, yours.map((n) => h("option", { value: n })));
+  const input = h("input", { class: "in", id: "game-name", autofocus: true, maxlength: "100", list: "known-games", autocomplete: "off", placeholder: t("game_name_ph") });
+  const idRows = [
+    ids.ps_title_id ? [t("ps_title_id"), ids.ps_title_id] : null,
+    ids.xbox_title_id ? [t("xbox_title_id"), ids.xbox_title_id] : null,
+    ids.package ? [t("package"), String(ids.package).split("!")[0]] : null,
+  ].filter(Boolean);
+  const save = h("button", { class: "b main", type: "button", disabled: true, onclick: async () => {
+    save.disabled = true;
+    try {
+      const r = await api("/api/profiles/name", { name: input.value.trim(), ps_title_id: ids.ps_title_id || "", xbox_title_id: ids.xbox_title_id || "", package: ids.package || "" });
+      if (S.info) {
+        S.info.profiles = r.all.profiles;
+        S.info.profile_problems = r.all.problems;
+      }
+      sheet.close();
+      toast(t("game_named", { name: r.profile.name }));
+      await scan(true);
+      loadDetails(it, true);
+    } catch (e) {
+      save.disabled = false;
+      errToast(e);
+    }
+  } }, t("save"));
+  input.addEventListener("input", () => { save.disabled = !input.value.trim(); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !save.disabled) save.click(); });
+  fill(sheet.body,
+    h("p", { class: "muted" }, t("name_game_sub")),
+    h("label", { class: "field", for: "game-name" }, h("span", null, t("game_name")), input, list),
+    h("dl", { class: "ids" }, idRows.map(([k, v]) => [h("dt", null, k), h("dd", { class: "num" }, v)])));
+  fill(sheet.foot, h("button", { class: "b", type: "button", onclick: sheet.close }, t("cancel")), save);
 }
 
 function routeRow(items) {
@@ -1136,6 +1180,21 @@ function groupedChecks(checks) {
 }
 
 /** Findings, one group per save they are about; identical ones merged. */
+/** What a note's context adds to its text: who holds a busy folder, which file is open. */
+function noteDetail(code, c) {
+  if (code === "TARGET_BUSY" && (c.holder_pid || c.holder_app)) {
+    const who = [
+      c.holder_app ? t(c.holder_app === "window" ? "holder_window" : "holder_cli") : null,
+      c.holder_pid ? t("holder_pid", { pid: c.holder_pid }) : null,
+      c.holder_started ? t("holder_since", { when: when(c.holder_started) }) : null,
+      c.holder_source ? t("holder_source", { source: c.holder_source }) : null,
+    ].filter(Boolean).join(", ");
+    return t("busy_by", { who });
+  }
+  if (code === "TARGET_IN_USE" && c.path) return t("in_use_path", { path: c.path });
+  return "";
+}
+
 function noteGroups(notes, save) {
   const groups = new Map();
   for (const n of notes) {
@@ -1146,14 +1205,14 @@ function noteGroups(notes, save) {
     const where = c.save || c.slot || c.container || "";
     const g = groups.get(where) || [];
     const sev = n.severity || "info";
-    if (!g.some((x) => x.code === code && x.msg === msg)) g.push({ code, msg, fix: fix ? sentence(fix) : "", severity: sev });
+    if (!g.some((x) => x.code === code && x.msg === msg)) g.push({ code, msg, detail: noteDetail(code, c), fix: fix ? sentence(fix) : "", severity: sev });
     groups.set(where, g);
   }
   if (!groups.size) return null;
   const order = [...groups.keys()].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)));
   const sevIcon = { warning: "warning", error: "error", fatal: "error", info: "info" };
   const noteEl = (m) => h("li", { class: `note ${m.severity}` }, h("span", { class: "ic" }, icon(sevIcon[m.severity] || "info")),
-    h("div", null, h("b", null, m.msg), m.fix ? h("div", { class: "fix" }, m.fix) : null, m.code ? h("div", { class: "code" }, m.code) : null));
+    h("div", null, h("b", null, m.msg), m.detail ? h("div", { class: "detail" }, m.detail) : null, m.fix ? h("div", { class: "fix" }, m.fix) : null, m.code ? h("div", { class: "code" }, m.code) : null));
   if (groups.size === 1 && order[0] === "") {
     return h("ul", { class: "notes-plain" }, groups.get("").map(noteEl));
   }
@@ -1289,9 +1348,11 @@ function recommended(src) {
 
 function suggestPath(format, src) {
   const tg = S.info?.targets || {};
-  const tid = (src && titleIdOf(src)) || "7952987A";
+  // A ScarlettPort folder is named by the game's Xbox title ID; without it
+  // there is no folder to suggest (the wizard says how to get one).
+  const tid = src && titleIdOf(src);
   switch (format) {
-    case "scarlett": return tg.scarlett_data ? join(tg.scarlett_data, tid, "saves") : "";
+    case "scarlett": return tg.scarlett_data && tid ? join(tg.scarlett_data, tid, "saves") : "";
     case "leonida-d3d12": return tg.leonida_saves || "";
     case "gta6rt": return tg.gta6rt_saves || "";
     case "xcl": return tg.xcl_data || "";
@@ -1396,7 +1457,8 @@ function stage1(W) {
   const fmtInfo = writable.find((f) => f.id === W.target.format);
   add(body, h("label", { class: "field" }, h("span", null, t("target_folder")),
     h("div", { class: "input-row" }, pathInput, h("button", { class: "b", type: "button", onclick: () => chooseFolder(t("target_folder"), (p) => { W.target.path = W.target.format === "sbif" ? join(p, "save.sbif") : p; stage1(W); }) }, icon("folder"), t("browse"))),
-    fmtInfo?.target_hint ? h("span", { class: "hint" }, sentence(fmtInfo.target_hint)) : null));
+    fmtInfo?.target_hint ? h("span", { class: "hint" }, sentence(fmtInfo.target_hint)) : null,
+    W.target.format === "scarlett" && !titleIdOf(src) && !W.target.path ? h("span", { class: "hint" }, t("need_xbox_id")) : null));
   const opts = optionsFor(W.target.format, W);
   if (opts.length) add(body, h("details", { class: "more", open: Object.values(W.target.options).some(Boolean) || null }, h("summary", null, t("layout_options")), opts));
 
@@ -1530,6 +1592,14 @@ function renderStage2(W) {
   }
   const notes = allNotes.filter((n, i, a) => a.findIndex((x) => x.code === n.code && x.message === n.message) === i);
   if (notes.length) add(body, h("div", { class: "subsec" }, h("div", { class: "cap" }, t("findings")), h("div", { style: { marginTop: "8px" } }, noteGroups(notes, null))));
+  // Once, before the first conversion: what moving a save cannot carry over.
+  if (!prefs().risks_seen) {
+    const box = h("div", { class: "callout info", role: "note" }, icon("info"), h("div", null,
+      h("b", null, t("risks_title")),
+      h("ul", { class: "risks" }, h("li", null, t("risk_online")), h("li", null, t("risk_trophies")), h("li", null, t("risk_game"))),
+      h("button", { class: "b small", type: "button", onclick: () => { prefs().risks_seen = true; savePrefs(); box.remove(); } }, t("risks_ok"))));
+    add(body, box);
+  }
   const sw = (label, sub, value, on) => h("label", { class: "switch" }, h("span", { class: "k" }, h("b", null, label), sub ? h("small", null, sub) : null), h("input", { type: "checkbox", role: "switch", checked: value, onchange: (e) => on(e.target.checked) }));
   add(body, h("div", { class: "subsec" }, h("div", { class: "cap" }, t("options")), h("div", { class: "toggles" },
     sw(t("backup_first"), t("backup_first_sub"), W.backup, (v) => (W.backup = v)),
@@ -1562,10 +1632,12 @@ async function stage3(W) {
   const stops = STAGES.map((s) => h("div", { class: "stop", "data-stage": s }, h("i"), t(`stage_${s}`)));
   const track = h("div", { class: "track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(STAGES.length), "aria-valuenow": "0", "aria-label": t("stage3") }, h("div", { class: "rail" }, fillEl), h("div", { class: "stops" }, stops));
   const log = h("ul", { class: "log", "aria-live": "polite" });
+  const meter = h("p", { class: "muted num meter" });
   const resultBox = h("div");
   fill(sheet.body,
     h("p", { class: "muted" }, t("convert_from", { from: W.sources.length > 1 ? tn("n_saves", W.sources.length) : fmtName(W.sources[0].format), to: fmtName(W.target.format) })),
     track,
+    meter,
     h("details", { class: "more" }, h("summary", null, t("show_log")), log),
     resultBox);
   fill(sheet.foot, h("button", { class: "b", type: "button", disabled: true }, h("span", { class: "spin" }), t("working")));
@@ -1618,32 +1690,18 @@ async function stage3(W) {
     renderStatus();
     showResult(W, resultBox, track, st);
   };
-  // Fast conversions finish before the first poll; the stages still play one
-  // at a time so the progress reads as what happened.
-  const stepMs = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 150;
-  const queue = [];
-  let final = null;
-  let playing = false;
-  let finished = false;
-  const play = () => {
-    if (playing) return;
-    playing = true;
-    const tick = () => {
-      while (queue.length) {
-        const ev = queue.shift();
-        show(ev);
-        if (ev.type === "stage" && stepMs) {
-          setTimeout(tick, stepMs);
-          return;
-        }
-      }
-      playing = false;
-      if (final && !finished) {
-        finished = true;
-        finish(final);
-      }
-    };
-    tick();
+  // The track follows the job: each stage as it starts, and within the
+  // write stage the bytes written so far (not a timer).
+  const writeAt = STAGES.indexOf("write");
+  let lastBytes = null;
+  const setBytes = (p) => {
+    if (!p || !p.total) return;
+    lastBytes = p;
+    if (![...reached].includes("write") || reached.has("verify")) return;
+    const f = Math.min(1, p.done / p.total);
+    fillEl.style.width = `${((writeAt + f) / STAGES.length) * 100}%`;
+    meter.textContent = t("bytes_written", { done: bytes(p.done), total: bytes(p.total) });
+    track.setAttribute("aria-valuetext", meter.textContent);
   };
   const poll = async () => {
     let st;
@@ -1654,10 +1712,15 @@ async function stage3(W) {
       return;
     }
     since += st.events.length;
-    queue.push(...st.events);
-    if (st.state === "running") setTimeout(poll, 250);
-    else final = st;
-    play();
+    for (const ev of st.events) show(ev);
+    setBytes(st.progress);
+    if (st.state === "running") {
+      setTimeout(poll, 250);
+      return;
+    }
+    if (lastBytes?.total) meter.textContent = t("bytes_done", { total: bytes(lastBytes.total) });
+    else meter.hidden = true;
+    finish(st);
   };
   poll();
 }
@@ -1876,18 +1939,31 @@ function openSettings() {
     draw();
     return h("div", { style: { display: "grid", gap: "6px" } }, ul, h("div", null, h("button", { class: "b small", type: "button", onclick: () => chooseFolder(t("add"), (p) => { st[key] = [...new Set([...(st[key] || []), p])]; draw(); }) }, icon("plus"), t("add"))));
   };
-  const depth = h("input", { class: "in", type: "number", min: "1", max: "6", value: st.scan_depth || 3, style: { width: "90px" }, onchange: (e) => (st.scan_depth = Number(e.target.value)) });
+  const depth = h("input", { class: "in", type: "number", "aria-label": t("scan_depth"), min: "1", max: "6", value: st.scan_depth || 3, style: { width: "90px" }, onchange: (e) => (st.scan_depth = Number(e.target.value)) });
   fill(sheet.body,
     h("div", { class: "form-row" }, h("span", null, h("b", null, t("language"))), seg("language", LANGS)),
     h("div", { class: "form-row" }, h("span", null, h("b", null, t("theme"))), seg("theme", [["dark", t("theme_dark")], ["light", t("theme_light")], ["system", t("theme_system")]])),
     h("div", { class: "form-row" }, h("span", null, h("b", null, t("watch_folders")), h("small", null, t("watch_hint"))), listEditor("watch_folders")),
     h("div", { class: "form-row" }, h("span", null, h("b", null, t("anyps5_games")), h("small", null, t("anyps5_hint"))), listEditor("anyps5_games")),
-    h("div", { class: "form-row" }, h("span", null, h("b", null, t("scan_depth")), h("small", null, t("scan_depth_hint"))), depth));
+    h("div", { class: "form-row" }, h("span", null, h("b", null, t("scan_depth")), h("small", null, t("scan_depth_hint"))), depth),
+    h("div", { class: "form-row" }, h("span", null, h("b", null, t("profiles")), h("small", null, t("profiles_hint"))), profilesBox()));
   fill(sheet.foot, h("button", { class: "b", type: "button", onclick: sheet.close }, t("cancel")), h("button", { class: "b main", type: "button", onclick: async () => {
     sheet.close();
     await saveSettings(st);
     scan(true);
   } }, t("save")));
+}
+
+/** Settings: the game profiles SaveBridge knows, and any it had to skip. */
+function profilesBox() {
+  const all = S.info?.profiles || [];
+  const problems = S.info?.profile_problems || [];
+  const yours = all.filter((p) => p.source === "yours");
+  return h("div", { style: { display: "grid", gap: "6px" } },
+    h("p", { class: "muted" }, t("profiles_count", { builtin: all.length - yours.length, yours: yours.length })),
+    yours.length ? h("ul", { class: "list-plain" }, yours.map((p) => h("li", null, h("span", { class: "grow" }, p.name), h("span", { class: "muted num" }, [...(p.ps?.title_ids || []), p.xbox?.title_id].filter(Boolean).join(", "))))) : null,
+    problems.length ? h("ul", { class: "notes-plain" }, problems.map((pr) => h("li", { class: "note warning" }, h("span", { class: "ic" }, icon("warning")), h("div", null, h("b", null, baseName(pr.path)), h("div", { class: "fix" }, pr.reason))))) : null,
+    h("div", null, h("button", { class: "b small", type: "button", onclick: () => api("/api/profiles/folder", {}).catch(errToast) }, icon("folder"), t("profiles_open"))));
 }
 
 /* ───────────────────────────── expert workspace */

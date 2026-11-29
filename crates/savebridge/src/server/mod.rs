@@ -83,6 +83,7 @@ fn startup_keys() -> savebridge_core::keys::KeyBundle {
 }
 
 pub fn run_gui(opts: GuiOptions) -> Result<i32> {
+    savebridge_core::formats::set_process_role("window");
     let listener = TcpListener::bind(("127.0.0.1", opts.port)).map_err(|e| savebridge_core::error::sb(savebridge_core::Code::IO_ERROR, format!("cannot listen on 127.0.0.1:{}: {e}", opts.port)))?;
     let port = listener.local_addr()?.port();
     let state = Arc::new(State {
@@ -138,8 +139,11 @@ pub fn run_gui(opts: GuiOptions) -> Result<i32> {
                 }
                 let st = state.clone();
                 std::thread::spawn(move || {
-                    handle_connection(st.clone(), stream);
-                    st.connections.fetch_sub(1, Ordering::SeqCst);
+                    // The slot is given back however the request ends, even
+                    // by a panic: otherwise 64 crashed requests would leave
+                    // the window unable to reach its own server.
+                    let _slot = ConnectionSlot(st.clone());
+                    handle_connection(st, stream);
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(25)),
@@ -153,6 +157,14 @@ pub fn run_gui(opts: GuiOptions) -> Result<i32> {
 }
 
 const MAX_CONNECTIONS: usize = 64;
+
+struct ConnectionSlot(Arc<State>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 fn handle_connection(state: Arc<State>, stream: TcpStream) {
     let _ = stream.set_nonblocking(false);
@@ -169,7 +181,12 @@ fn handle_connection(state: Arc<State>, stream: TcpStream) {
     };
     // The head had a short deadline; a body (an upload) gets the usual one.
     let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(60)));
-    let resp = route(&state, &req, &mut reader);
+    // A bug in one handler answers this request with an error; it does
+    // not take the thread, the connection slot or the window with it.
+    let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(&state, &req, &mut reader))).unwrap_or_else(|_| {
+        log(&format!("internal error while answering {} {}", req.method, req.path));
+        api::internal_error()
+    });
     let _ = http::write_response(&mut out, &resp);
 }
 

@@ -1183,3 +1183,179 @@ fn report(what: &str, findings: &[String]) {
     panic!("{what}: {} findings {:?}\n{}", findings.len(), by_kind, shown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
 }
 
+
+// ---------------------------------------------------------------------------
+// A full drive or a pulled cable in the middle of a write; a power cut
+// between the two renames of a slot swap.
+
+/// Blob hashes per slot.
+fn slot_hashes(set: &SaveSet) -> BTreeMap<String, Vec<String>> {
+    set.slots
+        .iter()
+        .map(|s| {
+            let mut v: Vec<String> = s.blobs.iter().filter_map(|b| b.read().ok()).map(|d| savebridge_core::util::hex(&savebridge_core::crypto::sha256::sha256(&d))).collect();
+            v.sort();
+            (s.name.clone(), v)
+        })
+        .collect()
+}
+
+fn writer_sets(f: &dyn Format) -> (SaveSet, SaveSet) {
+    let make = |tag: u8| {
+        let mut s = sample_set(tag);
+        for (i, sl) in s.slots.iter_mut().enumerate() {
+            if !matches!(f.id(), "ps5-folder" | "anyps5") {
+                sl.name = format!("SLOT{i}");
+            }
+            for b in &mut sl.blobs {
+                b.name = b.name.replace('/', "_");
+            }
+        }
+        s
+    };
+    (make(0x11), make(0x22))
+}
+
+#[test]
+fn writes_cut_off_part_way_keep_every_slot_whole() {
+    let mut findings = Vec::new();
+    for f in formats::writable() {
+        let (a, b) = writer_sets(f);
+        // Budgets: before the first byte, inside the first blob, between
+        // slots, and late in the last slot.
+        for budget in [0u64, 1, 777, 5299, 5301, 9000] {
+            let d = sandbox(&format!("cut-{}-{budget}", f.id()));
+            let path = if f.id() == "sbif" { d.join("save.sbif") } else { d.join("target") };
+            let target = target_for(f, &path);
+            if let Err(e) = f.write(&a, &target, &write_opts(false)) {
+                findings.push(format!("{}: the first write failed: {e}", f.id()));
+                continue;
+            }
+            savebridge_core::progress::fail_writes_after(Some(budget));
+            let (cut, _) = guarded(|| f.write(&b, &target, &write_opts(true)).map(|_| ()).map_err(|e| e.to_string()));
+            savebridge_core::progress::fail_writes_after(None);
+            match cut {
+                Err(p) => findings.push(format!("{} cut at {budget}: PANIC {p}", f.id())),
+                Ok(Ok(())) => findings.push(format!("{} cut at {budget}: the write reported success", f.id())),
+                Ok(Err(_)) => {}
+            }
+            let root = f.plan(&a, &target).map(|p| p.readback_root).unwrap_or(path.clone());
+            match f.read(&root, &ReadOptions::default()) {
+                Ok(back) => {
+                    let (got, ha, hb) = (slot_hashes(&back), slot_hashes(&a), slot_hashes(&b));
+                    for (name, want_a) in &ha {
+                        match got.get(name) {
+                            None => findings.push(format!("{} cut at {budget}: slot {name} is gone", f.id())),
+                            Some(g) if g != want_a && Some(g) != hb.get(name) => findings.push(format!("{} cut at {budget}: slot {name} is half written", f.id())),
+                            _ => {}
+                        }
+                    }
+                }
+                Err(e) => findings.push(format!("{} cut at {budget}: the target no longer reads: {e}", f.id())),
+            }
+            let leftovers: Vec<String> = files_under(&d)
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|n| n.contains(".sbnew") || n.contains(".sbold") || n.contains(".sbtmp") || n.ends_with(".new"))
+                .collect();
+            if !leftovers.is_empty() {
+                findings.push(format!("{} cut at {budget}: leftovers {leftovers:?}", f.id()));
+            }
+            // And the next, uninterrupted write goes through.
+            match f.write(&b, &target, &write_opts(true)) {
+                Ok(_) => {
+                    let back = f.read(&root, &ReadOptions::default()).map(|s| slot_hashes(&s));
+                    if back.as_ref().ok() != Some(&slot_hashes(&b)) {
+                        findings.push(format!("{} cut at {budget}: the retry did not read back whole", f.id()));
+                    }
+                }
+                Err(e) => findings.push(format!("{} cut at {budget}: the retry failed: {e}", f.id())),
+            }
+        }
+    }
+    report("cut-off writes", &findings);
+}
+
+#[test]
+fn a_power_cut_between_the_two_renames_is_put_right() {
+    for id in ["ps5-folder", "anyps5"] {
+        let f = formats::by_id(id).unwrap();
+        let (a, b) = writer_sets(f);
+        let d = sandbox(&format!("swap-{id}"));
+        let target = target_for(f, &d.join("target"));
+        f.write(&a, &target, &write_opts(false)).unwrap();
+        let root = f.plan(&a, &target).unwrap().readback_root;
+        // The cut: SAVEDATA00 renamed away, the new copy only half staged.
+        std::fs::rename(root.join("SAVEDATA00"), root.join(".SAVEDATA00.sbold")).unwrap();
+        std::fs::create_dir_all(root.join(".SAVEDATA00.sbnew").join("data")).unwrap();
+        std::fs::write(root.join(".SAVEDATA00.sbnew").join("data").join("save.bin"), b"half").unwrap();
+        let rep = f.write(&b, &target, &write_opts(true)).unwrap();
+        assert!(rep.notes.iter().any(|n| n.code == savebridge_core::Code::WRITE_RECOVERED), "{id}: {:?}", rep.notes);
+        assert_eq!(slot_hashes(&f.read(&root, &ReadOptions::default()).unwrap()), slot_hashes(&b), "{id}");
+        assert!(files_under(&d).iter().all(|p| !p.to_string_lossy().contains(".sb")), "{id}: {:?}", files_under(&d));
+        // The cut after the second rename: the old copy is simply dropped.
+        std::fs::create_dir_all(root.join(".SAVEDATA01.sbold")).unwrap();
+        let rep = f.write(&a, &target, &write_opts(true)).unwrap();
+        assert!(!rep.notes.iter().any(|n| n.code == savebridge_core::Code::WRITE_RECOVERED), "{id}");
+        assert_eq!(slot_hashes(&f.read(&root, &ReadOptions::default()).unwrap()), slot_hashes(&a), "{id}");
+        assert!(!root.join(".SAVEDATA01.sbold").exists(), "{id}");
+    }
+}
+
+#[test]
+fn a_busy_folder_says_who_holds_it() {
+    let d = sandbox("busy-holder");
+    formats::set_process_role("test runner");
+    formats::set_lock_source(Some(Path::new("/saves/PPSA77821")));
+    let held = formats::TargetLock::take(&d.join("t")).unwrap();
+    let e = formats::TargetLock::take(&d.join("t")).err().expect("busy");
+    formats::set_lock_source(None);
+    assert_eq!(e.code, savebridge_core::Code::TARGET_BUSY);
+    assert!(e.message.contains(&format!("process {}", std::process::id())), "{}", e.message);
+    assert!(e.message.contains("converting /saves/PPSA77821"), "{}", e.message);
+    assert!(e.message.contains("the SaveBridge"), "{}", e.message);
+    assert_eq!(e.context.get("holder_pid").and_then(json::Value::as_u64), Some(std::process::id() as u64));
+    drop(held);
+}
+
+#[test]
+fn progress_follows_the_bytes_written() {
+    let d = sandbox("progress");
+    let src = d.join("src");
+    let set = sample_set(0x33);
+    formats::by_id("loose").unwrap().write(&set, &Target::new("loose", &src), &write_opts(false)).unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    savebridge_core::progress::set_sink(Some(Box::new(move |done, total| s2.lock().unwrap().push((done, total)))));
+    let req = Request::new(&src, Target::new("scarlett", d.join("out").join("4D7F0D1E").join("saves")));
+    let rep = convert::convert(&req, &mut |_| {});
+    savebridge_core::progress::set_sink(None);
+    rep.unwrap();
+    let seen = seen.lock().unwrap();
+    let total = set.total_size();
+    assert!(seen.iter().any(|&(d, t)| t >= total && d < t), "a start below the total: {seen:?}");
+    let last = *seen.iter().rev().find(|(_, t)| *t > 0).unwrap();
+    assert_eq!(last.0, last.1, "ends at the total: {seen:?}");
+    assert!(last.1 >= total);
+    assert!(seen.windows(2).all(|w| w[1].0 >= w[0].0 || w[1].1 != w[0].1), "never goes back: {seen:?}");
+}
+
+/// Windows: a save the game still holds open is not replaced under it.
+#[cfg(windows)]
+#[test]
+fn a_file_the_game_holds_open_stops_the_write() {
+    let d = sandbox("in-use");
+    let src = d.join("src");
+    let set = sample_set(0x44);
+    formats::by_id("loose").unwrap().write(&set, &Target::new("loose", &src), &write_opts(false)).unwrap();
+    let out = d.join("out").join("4D7F0D1E").join("saves");
+    let mut req = Request::new(&src, Target::new("scarlett", &out));
+    convert::convert(&req, &mut |_| {}).unwrap();
+    let held = files_under(&out).into_iter().find(|p| p.is_file() && p.file_name().map(|n| n != "manifest").unwrap_or(false)).unwrap();
+    let game = std::fs::File::open(&held).unwrap();
+    req.overwrite = true;
+    let e = convert::convert(&req, &mut |_| {}).err().expect("refused while open");
+    assert_eq!(e.code, savebridge_core::Code::TARGET_IN_USE, "{e:?}");
+    drop(game);
+    convert::convert(&req, &mut |_| {}).expect("goes through once closed");
+}

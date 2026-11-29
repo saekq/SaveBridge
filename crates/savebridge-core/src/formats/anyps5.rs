@@ -260,6 +260,9 @@ impl Format for AnyPs5 {
         }
         let _lock = super::TargetLock::take(&plan.readback_root)?;
         std::fs::create_dir_all(&sd).map_err(|e| SbError::io(e, &sd))?;
+        for slot in super::recover_swaps(&sd) {
+            report.notes.push(Note::new(Code::WRITE_RECOVERED, format!("{slot} was put back from before an interrupted conversion")).ctx("save", slot));
+        }
         for s in &set.slots {
             let dir = sd.join(&s.name);
             if dir.exists() && !opts.overwrite {

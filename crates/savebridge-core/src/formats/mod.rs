@@ -188,25 +188,118 @@ fn process_mark() -> &'static str {
 fn savebridge_running(pid: u32) -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
-        return Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.to_ascii_lowercase().contains("savebridge")).unwrap_or(false));
+        Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.to_ascii_lowercase().contains("savebridge")).unwrap_or(false))
     }
-    #[allow(unreachable_code)]
+    #[cfg(not(target_os = "linux"))]
     {
-        let _ = pid;
-        None
+        // macOS and the BSDs have no /proc: ask ps for the process's name.
+        let pid = pid.to_string();
+        let out = std::process::Command::new("ps").args(["-p", pid.as_str(), "-o", "comm="]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        Some(out.status.success() && String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("savebridge"))
     }
 }
 
-/// Opens a new lock file, exclusively on Windows.
+/// Opens a new lock file. On Windows others may read it (to say who holds
+/// it) but not open it for writing or delete it while it is held.
 fn create_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        o.share_mode(0);
+        o.share_mode(FILE_SHARE_READ);
     }
     o.open(path)
+}
+
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 0x1;
+#[cfg(windows)]
+const FILE_SHARE_WRITE: u32 = 0x2;
+
+/// The lock file's text, read without disturbing its holder.
+fn read_lock_text(path: &Path) -> String {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    let mut text = String::new();
+    if let Ok(f) = o.open(path) {
+        use std::io::Read;
+        let _ = f.take(4096).read_to_string(&mut text);
+    }
+    text
+}
+
+thread_local! {
+    static HOLDER_SOURCE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+static PROCESS_ROLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Says what this process is ("window" or "command line"), for the message
+/// another conversion shows when it finds a folder locked by this one.
+pub fn set_process_role(role: &str) {
+    let _ = PROCESS_ROLE.set(role.to_string());
+}
+
+fn process_role() -> &'static str {
+    PROCESS_ROLE.get().map(String::as_str).unwrap_or("command line")
+}
+
+/// Says what the conversions on this thread are converting from (shown to
+/// a conversion that finds the target locked).
+pub fn set_lock_source(source: Option<&Path>) {
+    HOLDER_SOURCE.with(|s| *s.borrow_mut() = source.map(|p| p.display().to_string()));
+}
+
+/// TARGET_BUSY, with who holds the folder when the lock says so.
+fn busy_error(root: &Path, lock: &Path) -> crate::SbError {
+    use crate::error::{Code, SbError};
+    let text = read_lock_text(lock);
+    let mut lines = text.lines();
+    let mut head = lines.next().unwrap_or("").split_whitespace();
+    let pid = head.next().and_then(|v| v.parse::<u32>().ok());
+    let _mark = head.next();
+    let started = head.next().and_then(|v| v.parse::<i64>().ok());
+    let _root = lines.next();
+    let role = lines.next().map(str::trim).filter(|r| !r.is_empty());
+    let source = lines.next().map(str::trim).filter(|r| !r.is_empty());
+    let mut msg = format!("another conversion is writing to {} right now", root.display());
+    let mut who = Vec::new();
+    if let Some(r) = role {
+        who.push(format!("the SaveBridge {r}"));
+    }
+    if let Some(p) = pid {
+        who.push(format!("process {p}"));
+    }
+    if let Some(t) = started {
+        let ago = (crate::util::now_unix() - t).max(0);
+        who.push(if ago < 90 { format!("started {ago} s ago") } else { format!("started {} min ago", ago / 60) });
+    }
+    if let Some(src) = source {
+        who.push(format!("converting {src}"));
+    }
+    if !who.is_empty() {
+        msg.push_str(&format!(" ({})", who.join(", ")));
+    }
+    let mut e = SbError::new(Code::TARGET_BUSY, msg).ctx("target", root.display().to_string());
+    if let Some(r) = role {
+        e = e.ctx("holder_app", r);
+    }
+    if let Some(p) = pid {
+        e = e.ctx("holder_pid", p as u64);
+    }
+    if let Some(t) = started {
+        e = e.ctx("holder_started", t);
+    }
+    if let Some(src) = source {
+        e = e.ctx("holder_source", src);
+    }
+    e
 }
 
 /// Whether the lock file at `path`, which exists, belongs to a conversion
@@ -263,13 +356,23 @@ impl TargetLock {
     }
 
     pub fn take(root: &Path) -> crate::Result<TargetLock> {
-        use crate::error::{sb, Code};
         let path = Self::file_for(root);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| crate::SbError::io(e, dir))?;
         }
-        let stamp = format!("{} {} {}\n{}\n", std::process::id(), process_mark(), crate::util::now_unix(), root.display());
-        let busy = || sb(Code::TARGET_BUSY, format!("another conversion is writing to {} right now", root.display()));
+        // Line 1 is what the stale-lock check reads; the rest says who holds
+        // it, for the message the next conversion shows.
+        let source = HOLDER_SOURCE.with(|s| s.borrow().clone()).unwrap_or_default();
+        let stamp = format!(
+            "{} {} {}\n{}\n{}\n{}\n",
+            std::process::id(),
+            process_mark(),
+            crate::util::now_unix(),
+            root.display(),
+            process_role(),
+            source.replace(['\n', '\r'], " ")
+        );
+        let busy = || busy_error(root, &path);
         for _ in 0..2 {
             match create_lock_file(&path) {
                 Ok(mut f) => {
@@ -381,4 +484,183 @@ pub(crate) fn copy_blob_to(path: &Path, blob: &crate::model::Blob) -> Result<()>
     f.flush()?;
     f.sync_all()?;
     Ok(())
+}
+
+/// Refuses to write while another program has a file of the target open
+/// (on Windows, usually the game itself: replacing a save under a running
+/// game loses it the next time the game saves). Elsewhere files can be
+/// replaced while open, so nothing is checked.
+pub fn check_not_in_use(paths: &[PathBuf]) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use crate::error::{Code, SbError};
+        let mut budget = 4000usize;
+        let mut files = Vec::new();
+        for p in paths {
+            collect_files(p, &mut files, &mut budget);
+        }
+        for f in files {
+            if let Some(e) = file_in_use(&f) {
+                return Err(SbError::new(Code::TARGET_IN_USE, format!("{} is open in another program ({e})", f.display())).ctx("path", f.display().to_string()));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn collect_files(p: &Path, out: &mut Vec<PathBuf>, budget: &mut usize) {
+    if *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_file() => out.push(p.to_path_buf()),
+        Ok(m) if m.is_dir() => {
+            for e in crate::util::read_dir_sorted(p).unwrap_or_default() {
+                collect_files(&e.path(), out, budget);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether another program holds `path` open: an exclusive open fails with
+/// a sharing or lock violation. A virus scanner's short look is retried.
+#[cfg(windows)]
+pub fn file_in_use(path: &Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    for attempt in 0..4 {
+        match std::fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+            Ok(_) => return None,
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+                if attempt == 3 {
+                    return Some(e.to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Finishes or undoes a slot swap a power cut interrupted. A slot folder is
+/// replaced in two renames (`NAME` to `.NAME.sbold`, then `.NAME.sbnew` to
+/// `NAME`); if only the first happened, the previous save is put back. A
+/// left-over `.sbold` next to a finished swap and unfinished `.sbnew`
+/// staging folders are removed. Returns the slots that were put back.
+pub(crate) fn recover_swaps(dir: &Path) -> Vec<String> {
+    let mut restored = Vec::new();
+    for e in crate::util::read_dir_sorted(dir).unwrap_or_default() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(slot) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".sbold")) else { continue };
+        if slot.is_empty() || slot.contains(['/', '\\']) {
+            continue;
+        }
+        let live = dir.join(slot);
+        if live.exists() {
+            let _ = std::fs::remove_dir_all(e.path());
+        } else if crate::util::rename_replace(&e.path(), &live).is_ok() {
+            restored.push(slot.to_string());
+        }
+    }
+    for e in crate::util::read_dir_sorted(dir).unwrap_or_default() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name.ends_with(".sbnew") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    restored
+}
+
+/// Two-phase writing for layouts that keep a save as loose files: every
+/// file goes to a temporary name first, and only when all of them are on
+/// the drive are they renamed into place, in the order they were staged.
+/// A write cut off part-way (a full drive, a pulled cable, an error) leaves
+/// the previous files as they were: dropping a `Staging` that was not
+/// committed removes its temporary files and the folders it created.
+pub(crate) struct Staging {
+    pending: Vec<(PathBuf, PathBuf)>,
+    created_dirs: Vec<PathBuf>,
+    committed: bool,
+}
+
+impl Staging {
+    pub(crate) fn new() -> Staging {
+        Staging { pending: Vec::new(), created_dirs: Vec::new(), committed: false }
+    }
+
+    /// The usual temporary name: `.<name>.sbtmp-<random>` beside `path`.
+    pub(crate) fn tmp_beside(path: &Path) -> PathBuf {
+        path.with_file_name(format!(".{}.sbtmp-{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"), crate::util::hex(&crate::util::random_bytes(4))))
+    }
+
+    /// Creates `dir` (and its missing parents), remembered so an
+    /// uncommitted staging can take them away again.
+    pub(crate) fn dir(&mut self, dir: &Path) -> Result<()> {
+        let mut missing = Vec::new();
+        let mut d = Some(dir);
+        while let Some(p) = d {
+            if p.exists() {
+                break;
+            }
+            missing.push(p.to_path_buf());
+            d = p.parent();
+        }
+        std::fs::create_dir_all(dir).map_err(|e| crate::error::SbError::io(e, dir))?;
+        self.created_dirs.extend(missing.into_iter().rev());
+        Ok(())
+    }
+
+    /// Writes a blob to `tmp`, to become `path` on commit.
+    pub(crate) fn blob(&mut self, tmp: PathBuf, path: PathBuf, blob: &crate::model::Blob) -> Result<()> {
+        if let Some(parent) = tmp.parent() {
+            self.dir(parent)?;
+        }
+        self.pending.push((tmp.clone(), path));
+        copy_blob_to(&tmp, blob)
+    }
+
+    /// Writes bytes to `tmp`, to become `path` on commit.
+    pub(crate) fn bytes(&mut self, tmp: PathBuf, path: PathBuf, data: &[u8]) -> Result<()> {
+        if let Some(parent) = tmp.parent() {
+            self.dir(parent)?;
+        }
+        self.pending.push((tmp.clone(), path));
+        crate::util::write_synced(&tmp, data).map_err(|e| crate::error::SbError::io(e, &tmp))
+    }
+
+    /// Renames every staged file into place; returns the final paths.
+    pub(crate) fn commit(mut self) -> Result<Vec<PathBuf>> {
+        let items = std::mem::take(&mut self.pending);
+        let mut written = Vec::with_capacity(items.len());
+        for (i, (tmp, path)) in items.iter().enumerate() {
+            if let Err(e) = crate::util::rename_replace(tmp, path) {
+                self.pending = items[i..].to_vec();
+                return Err(crate::error::SbError::io(e, path));
+            }
+            written.push(path.clone());
+        }
+        self.committed = true;
+        Ok(written)
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        for (tmp, _) in &self.pending {
+            let _ = std::fs::remove_file(tmp);
+        }
+        if !self.committed {
+            for d in self.created_dirs.iter().rev() {
+                let _ = std::fs::remove_dir(d);
+            }
+        }
+    }
 }

@@ -226,6 +226,9 @@ impl Format for Loose {
             return Ok(report);
         }
         let _lock = super::TargetLock::take(&target.path)?;
+        // Every file is written under a temporary name first and renamed
+        // into place, index last, only when all are on the drive.
+        let mut staging = super::Staging::new();
         let mut containers = Vec::new();
         for s in &set.slots {
             let folder = portable_file_name(&s.name);
@@ -249,8 +252,7 @@ impl Format for Loose {
                         return Err(sb(Code::NAME_COLLISION, format!("blob {:?} collides on Windows", b.name)));
                     }
                     let p = crate::util::safe_join(&dir, &rel).ok_or_else(|| sb(Code::BLOB_NAME_INVALID, b.name.clone()))?;
-                    super::write_blob_file(&p, b)?;
-                    report.written.push(p);
+                    staging.blob(super::Staging::tmp_beside(&p), p, b)?;
                     lists[i].push(Value::obj().with("name", b.name.as_str()).with("file", rel).with("sha256", b.sha_hex()).with("size", b.size));
                 }
             }
@@ -275,8 +277,8 @@ impl Format for Loose {
             .with("title", set.title.to_json())
             .with("containers", Value::Arr(containers));
         let ip = target.path.join(INDEX);
-        crate::util::write_atomic(&ip, index.to_string_pretty().as_bytes()).map_err(|e| SbError::io(e, &ip))?;
-        report.written.push(ip);
+        staging.bytes(super::Staging::tmp_beside(&ip), ip, index.to_string_pretty().as_bytes())?;
+        report.written.extend(staging.commit()?);
         let _ = portable_decode; // the index carries exact names; decoding is for folders without one
         Ok(report)
     }

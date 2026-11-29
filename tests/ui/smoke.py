@@ -233,16 +233,25 @@ def main():
         expect(sheet.locator("table.map")).to_be_visible(timeout=15000)
         expect(sheet.locator(".stage.current")).to_contain_text("Review")
         no_stray_text(sheet, "wizard stage 2")
+        # the first conversion says, once, what moving a save cannot carry over
+        notice = sheet.locator(".callout.info", has_text="Before you move a save")
+        if not notice.count():
+            problems.append("the first review did not show the before-you-move notice")
         shot(page, "05-wizard-2")
+        if notice.count():
+            notice.locator("button").click()
+            expect(notice).to_have_count(0)
         go = sheet.locator(".sheet-foot .b.main")
         expect(go).to_be_enabled()
         go.click()
 
         expect(sheet.locator(".result")).to_be_visible(timeout=30000)
-        page.wait_for_timeout(1300)  # let the stages finish playing
+        page.wait_for_timeout(400)
         shot(page, "06-wizard-3")
         if not sheet.locator(".result.ok").count():
             problems.append("conversion did not finish OK: " + sheet.locator(".result").inner_text())
+        if "written" not in sheet.locator(".meter").inner_text():
+            problems.append("the convert step did not report the bytes written: " + sheet.locator(".meter").inner_text())
         sheet.locator(".sheet-foot .b.main").click()
         expect(sheet).to_have_count(0)
 
@@ -253,6 +262,8 @@ def main():
         sheet.locator(".field .input-row .in").fill(target)
         sheet.locator(".sheet-foot .b.main").click()
         expect(sheet.locator("table.map")).to_be_visible(timeout=15000)
+        if sheet.locator(".callout.info", has_text="Before you move a save").count():
+            problems.append("the before-you-move notice came back after Got it")
         go = sheet.locator(".sheet-foot .b.main")
         if sheet.locator(".callout .switch input").count():
             expect(go).to_be_disabled()
@@ -263,11 +274,25 @@ def main():
         shot(page, "07-wizard-2-replace")
         go.click()
         expect(sheet.locator(".result")).to_be_visible(timeout=30000)
-        page.wait_for_timeout(1300)
+        page.wait_for_timeout(400)
         if "backup" not in sheet.locator(".result").inner_text().lower():
             problems.append("replacing did not report a backup")
         shot(page, "08-wizard-3-replaced")
         sheet.locator(".sheet-foot .b.main").click()
+
+        # a game SaveBridge has no profile for can be named, and the name sticks
+        ps5 = page.locator('#library .row[data-key^="ps5-folder|"]')
+        ps5.first.click()
+        name_link = page.locator("#details .linkish")
+        if name_link.count():
+            name_link.click()
+            page.fill("#game-name", "Smoke Test Game")
+            page.keyboard.press("Enter")
+            expect(page.locator("#details h1")).to_have_text("Smoke Test Game", timeout=10000)
+            expect(ps5.first).to_contain_text("Smoke Test Game")
+            expect(page.locator("#details .linkish")).to_have_count(0)
+        else:
+            problems.append("a save SaveBridge has no profile for offered no way to name its game")
 
         # the encrypted image: needs a key; then a wrong key
         raw = page.locator('#library .row[data-key^="ps5-pfs|"]')

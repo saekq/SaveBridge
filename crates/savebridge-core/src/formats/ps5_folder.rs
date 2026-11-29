@@ -269,6 +269,9 @@ impl Format for Ps5Folder {
             None => None,
         };
         std::fs::create_dir_all(&base).map_err(|e| SbError::io(e, &base))?;
+        for slot in super::recover_swaps(&base) {
+            report.notes.push(Note::new(Code::WRITE_RECOVERED, format!("{slot} was put back from before an interrupted conversion")).ctx("save", slot));
+        }
         for s in &set.slots {
             let dir = base.join(&s.name);
             if dir.exists() && !opts.overwrite {
@@ -307,7 +310,7 @@ impl Format for Ps5Folder {
                                 if let Some(parent) = p.parent() {
                                     std::fs::create_dir_all(parent)?;
                                 }
-                                std::fs::write(&p, sfo.build()).map_err(|e| SbError::io(e, &p))?;
+                                crate::util::write_synced(&p, &sfo.build()).map_err(|e| SbError::io(e, &p))?;
                                 wrote_sfo = true;
                                 continue;
                             }
@@ -322,13 +325,13 @@ impl Format for Ps5Folder {
                     let sfo = Sfo::synthesize_save(&title_id, &s.name, main, &s.subtitle, &s.detail, blocks, account.unwrap_or(0));
                     let p = staged.join("sce_sys").join("param.sfo");
                     std::fs::create_dir_all(p.parent().unwrap())?;
-                    std::fs::write(&p, sfo.build()).map_err(|e| SbError::io(e, &p))?;
+                    crate::util::write_synced(&p, &sfo.build()).map_err(|e| SbError::io(e, &p))?;
                 }
                 if s.system_file("sce_sys/keystone").is_none() && target.opt("keystone") == Some("generate") {
                     let kind = if platform_of_title_id(&title_id) == Some(Platform::Ps4) { 2 } else { 3 };
                     let passcode = opts.keys.passcode.clone().ok_or_else(|| sb(Code::KEYS_MISSING, "generating a keystone needs the application passcode"))?;
                     let ks = Keystone::generate(kind, &passcode, &opts.keys)?;
-                    std::fs::write(staged.join("sce_sys").join("keystone"), ks.raw)?;
+                    crate::util::write_synced(&staged.join("sce_sys").join("keystone"), &ks.raw)?;
                 }
                 std::fs::create_dir_all(&staged)?;
                 Ok(())
