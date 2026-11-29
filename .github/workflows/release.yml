@@ -1,16 +1,26 @@
 name: Release
 
-# Push a version tag (for example `git tag v0.2.0 && git push origin v0.2.0`)
-# to test and build SaveBridge for Windows, Linux (Steam Deck included) and
-# macOS, and publish them with SHA-256 sums, GitHub build attestations and
-# the matching CHANGELOG.md section as the release notes.
+# Tests and builds SaveBridge for Windows, Linux (Steam Deck included) and
+# macOS, and publishes them with SHA-256 sums, GitHub build attestations and
+# the matching CHANGELOG.md section as the release notes. Start it either by
+# pushing a version tag (`git tag v0.2.0 && git push origin v0.2.0`) or from
+# the Actions tab: Release > Run workflow on main, with the version; the tag
+# is then made on that commit when the release is published.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, like v0.2.0 (must match Cargo.toml)"
+        required: true
 
 permissions:
   contents: read
+
+env:
+  TAG: ${{ inputs.version || github.ref_name }}
 
 jobs:
   build:
@@ -36,6 +46,12 @@ jobs:
             macos-universal) rustup target add aarch64-apple-darwin x86_64-apple-darwin ;;
           esac
 
+      - name: The version matches Cargo.toml
+        shell: bash
+        run: |
+          want="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          [ "$TAG" = "v$want" ] || { echo "::error::$TAG does not match version $want in Cargo.toml"; exit 1; }
+
       - name: Tests
         run: cargo test --workspace --locked
 
@@ -46,7 +62,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="SaveBridge-${GITHUB_REF_NAME}-${{ matrix.dist }}"
+          name="SaveBridge-${TAG}-${{ matrix.dist }}"
           mkdir -p "$name" dist
           cp README.md LICENSE THIRD-PARTY-NOTICES.md "$name/"
           case "${{ matrix.dist }}" in
@@ -100,7 +116,7 @@ jobs:
 
       - name: Release notes from CHANGELOG.md
         run: |
-          v="${GITHUB_REF_NAME#v}"
+          v="${TAG#v}"
           awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
           printf '\n---\n\nVerify a download: `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash` on Windows), and `gh attestation verify <file> --repo %s`.\n' "$GITHUB_REPOSITORY" >> notes.md
           cat notes.md
@@ -108,4 +124,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "SaveBridge $GITHUB_REF_NAME" --notes-file notes.md
+        run: gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "SaveBridge $TAG" --notes-file notes.md
